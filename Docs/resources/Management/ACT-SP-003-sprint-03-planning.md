@@ -11,7 +11,7 @@
 **Product Owner:** Alexandra (GitHub: ALcode03)
 **Development Team:** Alexandra (individual project)
 **Repository:** https://github.com/ALcode03/KWETU-SOLUTION
-**GitHub Project:** https://github.com/users/ALcode03/projects/[PROJECT-NUMBER]
+**GitHub Project:** https://github.com/users/ALcode03/projects/3
 **GitHub Milestone:** Sprint 03 - December 14 to December 18, 2026
 
 ---

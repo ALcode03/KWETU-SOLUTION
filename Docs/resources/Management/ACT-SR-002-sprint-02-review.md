@@ -9,7 +9,7 @@
 **Scrum Master:** Alexandra (GitHub: ALcode03)
 **Product Owner:** Alexandra (GitHub: ALcode03)
 **Repository:** https://github.com/ALcode03/KWETU-SOLUTION
-**GitHub Project:** https://github.com/users/ALcode03/projects/[PROJECT-NUMBER]
+**GitHub Project:** https://github.com/users/ALcode03/projects/3
 **GitHub Milestone:** Sprint 02 - November 23 to November 27, 2026
 
 ---
