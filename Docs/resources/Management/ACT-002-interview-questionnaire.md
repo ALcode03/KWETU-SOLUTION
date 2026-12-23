@@ -3,13 +3,13 @@
 **Status:** Draft ready for field interviews (no interviews conducted yet; no results claimed)
 **Source:** `Docs/Project Definition.pdf` v1.1, Section 1.6 (Business validation plan) and Section 3.2 (Pending decisions D-01…D-12)
 **Issue:** #15 (ACT-002), Sprint 04
-**Audience:** Property owners in Goma; residents and visiting tourists looking for rentals
+**Audience:** Property owners and landlords in Goma; resident seekers; visiting tourists
 
 ## 1. Purpose and protocol
 
 The market description in the Project Definition rests on the author's knowledge of Goma (A-12). Each hypothesis **H01–H08** must be checked with real people before requirements and pending decisions are frozen in version 1.2.
 
-- **Sample:** at least **5 owners** and **5 seekers/tourists** (proposed minimum).
+- **Sample:** **more than 5 respondents per group** — at least **6 owners/landlords**, **6 resident seekers**, and **6 visiting tourists** (≥18 interviews total). This exceeds the PDF §1.6 proposed minimum of 5 owners and 5 seekers/tourists combined.
 - **Duration:** 20–30 minutes per interview.
 - **Language:** conduct in the respondent's preferred language (French, Swahili, or English); record answers in English (A-08).
 - **Consent:** explain the purpose, ask permission before taking notes, collect no phone numbers or emails in the interview log (NFR-06 minimal data).
@@ -21,15 +21,17 @@ The market description in the Project Definition rests on the author's knowledge
 
 | Field | Value |
 |---|---|
-| Respondent ID | `OWN-01` … `OWN-05` / `SEEK-01` … `SEEK-05` |
-| Group | Owner / Resident seeker / Tourist |
+| Respondent ID | `OWN-01`…`OWN-06+` / `SEEK-01`…`SEEK-06+` / `TOUR-01`…`TOUR-06+` |
+| Group | Owner/Landlord / Resident seeker / Visiting tourist |
 | Date | |
 | Location / channel | |
 | Consent to note answers | Yes / No |
 
 ---
 
-## 2. Part A — Property owners
+## 2. Part A — Property owners and landlords
+
+Use this part for both owners who manage their own property and landlords/agents who rent out units. Record the sub-role in the respondent header.
 
 ### Warm-up (no hypothesis)
 1. Tell me about the property or room you rent out — what type is it and in which neighborhood?
@@ -81,8 +83,10 @@ The market description in the Project Definition rests on the author's knowledge
 
 ## 3. Part B — Seekers (residents) and visiting tourists
 
+Use this part for both groups; record whether the respondent is a **resident seeker** or a **visiting tourist** in the header. Questions marked *(tourist)* are especially important for tourists.
+
 ### Warm-up (no hypothesis)
-1. Are you looking for a place in Goma for yourself, with family, or as a visitor? For roughly how long?
+1. Are you looking for a place in Goma for yourself, with family, or as a visitor? For roughly how long? *(Tourist: how did you plan to find a place before arriving?)*
 2. In which neighborhoods are you looking, and what type of place?
 
 ### H01 — Finding a rental is slow and relies on word of mouth
@@ -98,6 +102,7 @@ The market description in the Project Definition rests on the author's knowledge
 6. What do you need to know about a place **before** contacting the owner? *(Probe: price, neighborhood, type, photos, availability, minimum stay, long-stay terms?)*
 7. If you could filter a list of places, which filters would you use first? Would you combine them?
 8. Would a label like "Taken" on a place that is no longer available be useful, or annoying?
+8b. *(Tourist)* When searching from abroad, what would you need to see on a card before contacting an owner (e.g. photos, exact neighborhood, nightly price, minimum stay)?
 
 ### H04 — A messaging inbox is preferred to phone calls or WhatsApp
 *Decision informed: messaging scope and notifications (D-06).*
@@ -166,5 +171,5 @@ Do not fill this in before conducting interviews. For each hypothesis, summarise
 | H-07 | Phone-based signup is easier than email | | | |
 | H-08 | Fake or outdated listings reduce trust | | | |
 
-**Sample size achieved:** owners `___ / ≥5`, seekers/tourists `___ / ≥5`
+**Sample size achieved:** owners/landlords `___ / ≥6`, resident seekers `___ / ≥6`, visiting tourists `___ / ≥6`
 **Date of synthesis:** `___` · **Version updated to 1.2:** `yes / no`
