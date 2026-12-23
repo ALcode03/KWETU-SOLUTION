@@ -1,0 +1,154 @@
+# Setting shared by all PostgreSQL containers
+x-postgres: &postgres-base
+  image: postgres:16
+  restart: always
+  command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
+  networks:
+    - kwetu-solution-network
+
+services:
+
+  # -------------------------- Development DB ----------------------------------
+
+  kwetu-solution-db-dev:
+    <<: *postgres-base
+    container_name: kwetu-solution-db-dev
+    environment:
+      TZ: UTC
+      PGTZ: UTC
+      PGPORT: ${DEV_DB_CONTAINER_PORT:-5533}
+      POSTGRES_DB: ${DEV_DB_NAME:-kwetu_solution_db_dev}
+      POSTGRES_USER: ${DEV_DB_USER:-developer}
+      POSTGRES_PASSWORD: ${DEV_DB_PASSWORD:-change_me_dev_password}
+    ports:
+      - "${DEV_DB_PORT:-5533}:${DEV_DB_CONTAINER_PORT:-5533}"
+    volumes:
+      - pg_data_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p $${PGPORT}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ----------------------------- Test DB --------------------------------------
+
+  kwetu-solution-db-test:
+    <<: *postgres-base
+    container_name: kwetu-slution-db-test
+    environment:
+      TZ: UTC
+      PGTZ: UTC
+      PGPORT: ${TEST_DB_CONTAINER_PORT:-5511}
+      POSTGRES_DB: ${TEST_DB_NAME:-kwetu_solution_db_test}
+      POSTGRES_USER: ${TEST_DB_USER:-tester}
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:-change_me_test_password}
+    ports:
+      - "${TEST_DB_PORT:-5511}:${TEST_DB_CONTAINER_PORT:-5511}"
+    volumes:
+      - pg_data_test:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p $${PGPORT}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # -------------------------- Production DB -----------------------------------
+
+  kwetu-solution-db-prod:
+    <<: *postgres-base
+    container_name: kwetu-solution-db-prod
+    environment:
+      TZ: UTC
+      PGTZ: UTC
+      PGPORT: ${PROD_DB_CONTAINER_PORT:-5522}
+      POSTGRES_DB: ${PROD_DB_NAME:-kwetu_solution_db_prod}
+      POSTGRES_USER: ${PROD_DB_USER:-production}
+      POSTGRES_PASSWORD: ${PROD_DB_PASSWORD:-change_me_prod_password}
+    ports:
+      - "${PROD_DB_PORT:-5522}:${PROD_DB_CONTAINER_PORT:-5522}"
+    volumes:
+      - pg_data_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p $${PGPORT}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ------------------------------ Backend API ---------------------------------
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: kwetu-solution-backend
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: ${PORT:-5000}
+      # Inside Compose we reach PostgreSQL by service name, not 127.0.0.1.
+      DATABASE_URL: postgresql://${DEV_DB_USER:-developer}:${DEV_DB_PASSWORD:-change_me_dev_password}@kwetu-solution-db-dev:${DEV_DB_CONTAINER_PORT:-5533}/${DEV_DB_NAME:-kwetu_solution_db_dev}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      DB_IDLE_TIMEOUT_MS: ${DB_IDLE_TIMEOUT_MS:-30000}
+      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-5000}
+      UPLOADS_DIR: /app/uploads
+      MAX_PHOTO_BYTES: ${MAX_PHOTO_BYTES:-5242880}
+      MAX_PHOTOS_PER_LISTING: ${MAX_PHOTOS_PER_LISTING:-6}
+    volumes:
+      - kwetu_uploads:/app/uploads
+    ports:
+      - "${PORT:-5000}:${PORT:-5000}"
+    depends_on:
+      kwetu-solution-db-dev:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:$${PORT}/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - kwetu-solution-network
+
+  # ------------------------------ PgAdmin -------------------------------------
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: kwetu-solution-rdbms
+    restart: always
+    environment:
+      TZ: UTC
+      PGADMIN_LISTEN_PORT: ${PGADMIN_CONTAINER_PORT:-80}
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-developer@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-change_me_pgadmin_password}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+    ports:
+      - "${PGADMIN_PORT:-5050}:${PGADMIN_CONTAINER_PORT:-80}"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      kwetu-solution-db-dev:
+        condition: service_healthy
+      kwetu-solution-db-test:
+        condition: service_healthy
+      kwetu-solution-db-prod:
+        condition: service_healthy
+    networks:
+      - kwetu-solution-network
+
+# ------------------------------ Volumes ---------------------------------------
+
+volumes:
+  pg_data_dev:
+  pg_data_test:
+  pg_data_prod:
+  pgadmin_data:
+  kwetu_uploads:
+
+# ------------------------------ Networks --------------------------------------
+
+networks:
+  kwetu-solution-network:
+    driver: bridge
