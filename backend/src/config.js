@@ -1,6 +1,12 @@
-import "dotenv/config";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
 
-function readPositiveInt(name, fallback) {
+// Load backend/.env first, then fall back to the repository root .env.
+// dotenv does not overwrite variables that are already set.
+dotenv.config();
+dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
+
+function readInt(name, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   const raw = process.env[name];
 
   if (raw === undefined || raw === "") {
@@ -9,18 +15,14 @@ function readPositiveInt(name, fallback) {
 
   const value = Number(raw);
 
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`${name} must be a positive integer.`);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}.`);
   }
 
   return value;
 }
 
-const port = readPositiveInt("PORT", 5000);
-
-if (port > 65535) {
-  throw new Error("PORT must be between 1 and 65535.");
-}
+const port = readInt("PORT", 5000, { min: 1, max: 65535 });
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -43,13 +45,26 @@ if (!["postgres:", "postgresql:"].includes(parsedDatabaseUrl.protocol)) {
   throw new Error("DATABASE_URL must use the postgres:// or postgresql:// scheme.");
 }
 
+const jwtSecret = process.env.AUTH_API_JWT_SECRET_KEY;
+
+if (!jwtSecret) {
+  throw new Error(
+    "Missing required environment variable: AUTH_API_JWT_SECRET_KEY. " +
+      "Set it to a long random string in .env.",
+  );
+}
+
 export const config = {
   env: process.env.NODE_ENV || "development",
   port,
   databaseUrl,
+  jwtSecret,
+  sessionTtlSeconds: readInt("AUTH_SESSION_TTL_SECONDS", 604800),
+  corsOrigin: process.env.CORS_ORIGIN || "",
+  trustProxyHops: readInt("TRUST_PROXY_HOPS", 0, { min: 0 }),
   db: {
-    max: readPositiveInt("DB_POOL_MAX", 10),
-    idleTimeoutMillis: readPositiveInt("DB_IDLE_TIMEOUT_MS", 30000),
-    connectionTimeoutMillis: readPositiveInt("DB_CONNECTION_TIMEOUT_MS", 5000),
+    max: readInt("DB_POOL_MAX", 10),
+    idleTimeoutMillis: readInt("DB_IDLE_TIMEOUT_MS", 30000),
+    connectionTimeoutMillis: readInt("DB_CONNECTION_TIMEOUT_MS", 5000),
   },
 };
