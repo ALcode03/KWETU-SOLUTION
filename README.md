@@ -13,6 +13,6 @@ docker compose up --build
 
 - API: http://localhost:5000/api/health
 - Database health: http://localhost:5000/api/health/db
-- pgAdmin: http://localhost:5050
+- pgAdmin: `PGADMIN_PORT` from `.env` (default `5050`)
 
 The backend container waits for the development database, applies pending migrations, then starts the API. See `backend/README.md` for more details.

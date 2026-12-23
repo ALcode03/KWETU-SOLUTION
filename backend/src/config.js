@@ -62,6 +62,9 @@ export const config = {
   sessionTtlSeconds: readInt("AUTH_SESSION_TTL_SECONDS", 604800),
   corsOrigin: process.env.CORS_ORIGIN || "",
   trustProxyHops: readInt("TRUST_PROXY_HOPS", 0, { min: 0 }),
+  uploadsDir: process.env.UPLOADS_DIR || fileURLToPath(new URL("../uploads", import.meta.url)),
+  maxPhotoBytes: readInt("MAX_PHOTO_BYTES", 5 * 1024 * 1024),
+  maxPhotosPerListing: readInt("MAX_PHOTOS_PER_LISTING", 6),
   db: {
     max: readInt("DB_POOL_MAX", 10),
     idleTimeoutMillis: readInt("DB_IDLE_TIMEOUT_MS", 30000),

@@ -28,6 +28,24 @@ export function errorHandler(error, req, res, next) {
     });
   }
 
+  // Multer upload errors (FR-09: report upload failures clearly).
+  if (error.name === "MulterError") {
+    const message =
+      error.code === "LIMIT_FILE_SIZE"
+        ? "Each photo must be 5 MB or smaller."
+        : error.code === "LIMIT_FILE_COUNT" || error.code === "LIMIT_UNEXPECTED_FILE"
+          ? "Too many photos were uploaded."
+          : "Photo upload failed.";
+
+    return res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({
+      error: {
+        code: "upload_error",
+        message,
+        details: [{ field: "photos", message }],
+      },
+    });
+  }
+
   // PostgreSQL unique constraint violation.
   if (error.code === "23505") {
     return res.status(409).json({

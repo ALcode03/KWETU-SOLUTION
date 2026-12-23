@@ -57,3 +57,137 @@ export function validateRegistrationInput(body) {
 
   return { displayName, email, password };
 }
+
+export function validateNeighborhood(value) {
+  const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+
+  if (name.length < 1 || name.length > 100) {
+    throw fieldError("neighborhood", "Neighborhood must be between 1 and 100 characters.");
+  }
+
+  return name;
+}
+
+export function validateDescription(value) {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+
+  if (typeof value !== "string") {
+    throw fieldError("description", "Description must be text.");
+  }
+
+  const description = value.trim();
+
+  if (description.length > 2000) {
+    throw fieldError("description", "Description must be 2000 characters or fewer.");
+  }
+
+  return description || null;
+}
+
+export function validateDailyPrice(value) {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+
+  const raw = typeof value === "number" ? value : typeof value === "string" ? value.trim() : NaN;
+
+  if (typeof raw !== "number" && (typeof raw !== "string" || !/^\d+(\.\d{1,2})?$/.test(raw))) {
+    throw fieldError("dailyPriceUsd", "Daily price must be a positive number with at most 2 decimals.");
+  }
+
+  const price = Number(raw);
+
+  if (!Number.isFinite(price) || price <= 0 || price > 99999999.99) {
+    throw fieldError("dailyPriceUsd", "Daily price must be greater than 0.");
+  }
+
+  return price;
+}
+
+export function validateAcceptsLongStay(value) {
+  if (value === undefined || value === null || value === "") {
+    return false;
+  }
+
+  if (typeof value === "boolean") return value;
+  if (value === "true" || value === "1") return true;
+  if (value === "false" || value === "0") return false;
+
+  throw fieldError("acceptsLongStay", "Long stay must be true or false.");
+}
+
+export function validateAvailability(value) {
+  if (value !== "available" && value !== "taken") {
+    throw fieldError("availability", "Availability must be 'available' or 'taken'.");
+  }
+
+  return value;
+}
+
+// BR-02 + BR-03: all listing field errors are returned together (FR-08).
+export function validateListingFields(body, { requireNeighborhoodAndType = true } = {}) {
+  const details = [];
+  let neighborhood = null;
+  let propertyTypeId = null;
+  let propertyTypeName = null;
+  let dailyPriceUsd = null;
+  let acceptsLongStay = false;
+  let description = null;
+
+  for (const [key, validator, assign] of [
+    ["neighborhood", validateNeighborhood, (v) => { neighborhood = v; }],
+    ["dailyPriceUsd", validateDailyPrice, (v) => { dailyPriceUsd = v; }],
+    ["acceptsLongStay", validateAcceptsLongStay, (v) => { acceptsLongStay = v; }],
+    ["description", validateDescription, (v) => { description = v; }],
+  ]) {
+    try {
+      assign(validator(body?.[key]));
+    } catch (error) {
+      details.push(...(error.details || [{ field: key, message: error.message }]));
+    }
+  }
+
+  const rawTypeId = body?.propertyTypeId;
+  const rawTypeName = body?.propertyType;
+
+  if (rawTypeId !== undefined && rawTypeId !== null && rawTypeId !== "") {
+    const id = Number(rawTypeId);
+    if (Number.isInteger(id) && id > 0) {
+      propertyTypeId = id;
+    } else {
+      details.push({ field: "propertyTypeId", message: "Property type ID must be a positive integer." });
+    }
+  }
+
+  if (typeof rawTypeName === "string" && rawTypeName.trim()) {
+    propertyTypeName = rawTypeName.trim();
+  }
+
+  if (requireNeighborhoodAndType) {
+    if (!neighborhood) {
+      details.push({ field: "neighborhood", message: "Neighborhood is required." });
+    }
+    if (!propertyTypeId && !propertyTypeName) {
+      details.push({
+        field: "propertyType",
+        message: "Choose a property type from the fixed list.",
+      });
+    }
+  }
+
+  // BR-03: at least one offer is required.
+  if (dailyPriceUsd === null && !acceptsLongStay) {
+    details.push({
+      field: "offer",
+      message: "Provide a daily price, offer long stay, or both.",
+    });
+  }
+
+  if (details.length > 0) {
+    throw new HttpError(400, "validation_error", "Invalid listing details.", details);
+  }
+
+  return { neighborhood, propertyTypeId, propertyTypeName, dailyPriceUsd, acceptsLongStay, description };
+}

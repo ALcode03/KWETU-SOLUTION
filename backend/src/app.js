@@ -4,6 +4,7 @@ import { config } from "./config.js";
 import { checkDatabaseConnection } from "./db.js";
 import { asyncHandler, errorHandler, HttpError } from "./errors.js";
 import { authRouter } from "./routes/auth.js";
+import { listingsRouter } from "./routes/listings.js";
 
 export function createApp() {
   const app = express();
@@ -30,6 +31,20 @@ export function createApp() {
   );
 
   app.use("/api/auth", authRouter);
+  app.use("/api", listingsRouter);
+
+  // Uploaded listing photos (filenames are random UUIDs; never serve dotfiles).
+  app.use(
+    "/uploads",
+    express.static(config.uploadsDir, {
+      dotfiles: "deny",
+      index: false,
+      setHeaders(res) {
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      },
+    }),
+  );
 
   app.use((req, res, next) => {
     next(new HttpError(404, "not_found", "Endpoint not found."));

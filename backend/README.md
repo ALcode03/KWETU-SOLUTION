@@ -26,6 +26,25 @@ Express API for Kwetu Solution, a rental platform for Goma.
 
 Use `Authorization: Bearer <token>` for protected routes. Passwords are stored as salted `scrypt` hashes; sessions expire after `AUTH_SESSION_TTL_SECONDS` and can be revoked server-side.
 
+## API: listings, browsing & photos (MVP)
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `GET` | `/api/property-types` | — | Fixed property types from the seeded list (BR-02) |
+| `GET` | `/api/neighborhoods` | — | Known neighborhoods |
+| `GET` | `/api/listings` | — | Published listings from active owners (BR-06/14); filters: `propertyType`, `availability`, `neighborhood`, `offer=daily\|long_stay` (FR-14/15/18) |
+| `GET` | `/api/listings/:id` | — (owner/admin for unpublished) | Listing details with photos and owner display name (FR-19, BR-12) |
+| `GET` | `/api/owner/listings` | Bearer (`owner`) | Own listings with publication status, availability and `unreadMessageCount` (FR-13) |
+| `POST` | `/api/listings` | Bearer (`owner`) | Create a published listing; multipart form with `photos` + text fields (FR-07/08/09) |
+| `PUT` | `/api/listings/:id` | Bearer (`owner` or `admin`) | Edit own listing; optional new `photos` and `removePhotoIds` (FR-10, BR-01) |
+| `PATCH` | `/api/listings/:id/availability` | Bearer (`owner` or `admin`) | Set `availability` to `available` or `taken` (FR-11, BR-07) |
+| `DELETE` | `/api/listings/:id` | Bearer (`owner` or `admin`) | Archives the listing (publication status `archived`) so conversations stay readable |
+| `GET` | `/uploads/:filename` | — | Serves listing photos with `nosniff` |
+
+Create/edit form fields: `neighborhood` (string), `propertyType` (name from the fixed list) or `propertyTypeId`, `dailyPriceUsd` (optional positive number, max 2 decimals), `acceptsLongStay` (`true`/`false`), `description` (optional, max 2000 chars), `photos` (1–6 JPEG/PNG/WebP images, max 5 MB each; photo content is verified by file signature). At least one offer and one photo are required (BR-02/BR-03). Validation returns all field errors together so the form can keep entered data (FR-08/FR-09). Card `priceLabel` is `from $X` or `Long stay: ask the owner` (BR-05).
+
+Photos are stored in `UPLOADS_DIR` (`backend/uploads` locally, `/app/uploads` on the `kwetu_uploads` Docker volume).
+
 ## Scripts
 - `npm run dev`: starts the server and restarts it on file changes.
 - `npm start`: starts the server once.
@@ -57,6 +76,8 @@ The backend image is built from `backend/Dockerfile`. It waits for the dev datab
 - `src/auth.js`: password hashing and session management.
 - `src/middleware/auth.js`: `authenticate` and `requireRole` guards.
 - `src/routes/auth.js`: registration, login, logout, current user.
+- `src/routes/listings.js`: reference data, browsing, owner CRUD, availability.
+- `src/uploads.js`: photo upload validation, storage and cleanup.
 - `src/errors.js`, `src/validation.js`: error handling and input validation.
 - `migrations/`: versioned SQL migrations.
 - `test/`: automated tests.

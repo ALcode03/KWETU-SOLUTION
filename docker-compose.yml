@@ -92,6 +92,11 @@ services:
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
       DB_IDLE_TIMEOUT_MS: ${DB_IDLE_TIMEOUT_MS:-30000}
       DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-5000}
+      UPLOADS_DIR: /app/uploads
+      MAX_PHOTO_BYTES: ${MAX_PHOTO_BYTES:-5242880}
+      MAX_PHOTOS_PER_LISTING: ${MAX_PHOTOS_PER_LISTING:-6}
+    volumes:
+      - kwetu_uploads:/app/uploads
     ports:
       - "${PORT:-5000}:${PORT:-5000}"
     depends_on:
@@ -140,6 +145,7 @@ volumes:
   pg_data_test:
   pg_data_prod:
   pgadmin_data:
+  kwetu_uploads:
 
 # ------------------------------ Networks --------------------------------------
 
