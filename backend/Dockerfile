@@ -8,6 +8,8 @@ RUN npm ci --omit=dev
 
 COPY src ./src
 COPY migrations ./migrations
+COPY seed ./seed
+COPY scripts ./scripts
 COPY docker-entrypoint.sh ./
 
 RUN chmod +x docker-entrypoint.sh
