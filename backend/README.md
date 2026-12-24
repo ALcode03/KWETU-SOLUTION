@@ -45,6 +45,17 @@ Create/edit form fields: `neighborhood` (string), `propertyType` (name from the 
 
 Photos are stored in `UPLOADS_DIR` (`backend/uploads` locally, `/app/uploads` on the `kwetu_uploads` Docker volume).
 
+## API: messaging (MVP)
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `POST` | `/api/conversations` | Bearer | Start or reopen the single conversation for `listingId` (201 new, 200 existing); refuses own, taken, archived, unpublished and suspended-owner listings (FR-24/25/30, BR-07/08/09/11/14) |
+| `GET` | `/api/conversations` | Bearer | User's inbox with listing summary, last message and `unreadCount` (FR-27) |
+| `GET` | `/api/conversations/:id` | Bearer (participant) | Ordered messages with timestamps; marks messages from the other party as read (FR-26/27, NFR-05) |
+| `POST` | `/api/conversations/:id/messages` | Bearer (participant) | Send `{ body }`; optional UUID `clientMessageId` makes retries idempotent (FR-26, NFR-09) |
+
+Only the seeker and the listing owner can read or write a conversation; everyone else gets `404`. Messages max 2000 characters. Existing conversations stay readable when a listing is later marked taken or archived. Email notifications (FR-28) and closing conversations (FR-29) are Phase 2.
+
 ## Sample apartments (TECH-03 / #12)
 
 `npm run seed` runs the migrations and loads the 7 sample apartments with a separate `neighborhood` field, a property type from the fixed BR-02 list, optional daily price in USD, long-stay flag, availability, and a photo. The source photos live in `backend/seed/photos/` and are copied into `UPLOADS_DIR` under clean `.jpg` names. Re-running the script updates the existing rows instead of creating duplicates; favorites are intentionally not seeded (they belong to each user).
@@ -86,6 +97,7 @@ The backend image is built from `backend/Dockerfile`. It waits for the dev datab
 - `src/middleware/auth.js`: `authenticate` and `requireRole` guards.
 - `src/routes/auth.js`: registration, login, logout, current user.
 - `src/routes/listings.js`: reference data, browsing, owner CRUD, availability.
+- `src/routes/messages.js`: conversations, inbox, ordered messages and read state.
 - `src/uploads.js`: photo upload validation, storage and cleanup.
 - `src/errors.js`, `src/validation.js`: error handling and input validation.
 - `migrations/`: versioned SQL migrations.
