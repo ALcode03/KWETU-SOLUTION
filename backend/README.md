@@ -45,10 +45,19 @@ Create/edit form fields: `neighborhood` (string), `propertyType` (name from the 
 
 Photos are stored in `UPLOADS_DIR` (`backend/uploads` locally, `/app/uploads` on the `kwetu_uploads` Docker volume).
 
+## Sample apartments (TECH-03 / #12)
+
+`npm run seed` runs the migrations and loads the 7 sample apartments with a separate `neighborhood` field, a property type from the fixed BR-02 list, optional daily price in USD, long-stay flag, availability, and a photo. The source photos live in `backend/seed/photos/` and are copied into `UPLOADS_DIR` under clean `.jpg` names. Re-running the script updates the existing rows instead of creating duplicates; favorites are intentionally not seeded (they belong to each user).
+
+The demo owner account created by the seed is `demo-owner@kwetu.local` (`SEED_OWNER_EMAIL` / `SEED_OWNER_PASSWORD` in `.env`; default password `KwetuSeed123!`). Change or remove this account before any real deployment.
+
+In Docker, run `docker compose exec backend npm run seed`, or start the stack with `RUN_SEED=true docker compose up --build` to seed automatically on startup.
+
 ## Scripts
 - `npm run dev`: starts the server and restarts it on file changes.
 - `npm start`: starts the server once.
 - `npm run migrate`: applies pending SQL migrations.
+- `npm run seed`: applies migrations and loads/updates the 7 sample apartments (idempotent).
 - `npm test`: runs the automated tests against the test database (`TEST_DB_*` in the root `.env`).
 
 ## Docker
@@ -80,6 +89,8 @@ The backend image is built from `backend/Dockerfile`. It waits for the dev datab
 - `src/uploads.js`: photo upload validation, storage and cleanup.
 - `src/errors.js`, `src/validation.js`: error handling and input validation.
 - `migrations/`: versioned SQL migrations.
+- `scripts/seed.js`: idempotent sample apartment loader.
+- `seed/`: sample apartment data and photos.
 - `test/`: automated tests.
 - `Dockerfile`: backend container image.
 - `docker-entrypoint.sh`: runs migrations, then starts the API.

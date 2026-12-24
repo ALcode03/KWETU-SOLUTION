@@ -1,0 +1,86 @@
+[
+  {
+    "slug": "himbi-studio",
+    "neighborhood": "Himbi",
+    "area": "Goma",
+    "propertyType": "Studio",
+    "dailyPriceUsd": 35,
+    "acceptsLongStay": false,
+    "availability": "taken",
+    "photo": "seed-himbi-studio.png.jpg",
+    "uploadName": "seed-himbi-studio.jpg",
+    "description": "Furnished studio in Himbi, Goma, close to local shops and main roads. Daily bookings only."
+  },
+  {
+    "slug": "le-volcan-apartment",
+    "neighborhood": "Le Volcan",
+    "area": "Goma",
+    "propertyType": "Two Bedroom Apartment",
+    "dailyPriceUsd": null,
+    "acceptsLongStay": true,
+    "availability": "available",
+    "photo": "seed-le-volcan-apartment.png.jpg",
+    "uploadName": "seed-le-volcan-apartment.jpg",
+    "description": "Two bedroom apartment in Le Volcan, Goma, offered for long stays with terms agreed directly with the owner."
+  },
+  {
+    "slug": "kyeshero-apartment",
+    "neighborhood": "Kyeshero",
+    "area": "Goma",
+    "propertyType": "One Room Apartment",
+    "dailyPriceUsd": null,
+    "acceptsLongStay": true,
+    "availability": "available",
+    "photo": "seed-kyeshero-apartmnet.png",
+    "uploadName": "seed-kyeshero-apartment.jpg",
+    "description": "Quiet one room apartment in Kyeshero, Goma, available for monthly and longer stays."
+  },
+  {
+    "slug": "kituku-apartment",
+    "neighborhood": "Kituku",
+    "area": "Goma",
+    "propertyType": "Two Bedroom Apartment",
+    "dailyPriceUsd": 45,
+    "acceptsLongStay": true,
+    "availability": "available",
+    "photo": "seed-kituku-apartment.png.jpg",
+    "uploadName": "seed-kituku-apartment.jpg",
+    "description": "Two bedroom apartment in Kituku, Goma, available per night or for a longer stay."
+  },
+  {
+    "slug": "katoyi-house",
+    "neighborhood": "Katoyi",
+    "area": "Karisimbi",
+    "propertyType": "Family House",
+    "dailyPriceUsd": null,
+    "acceptsLongStay": true,
+    "availability": "available",
+    "photo": "seed-katoyi-house.png.jpg",
+    "uploadName": "seed-katoyi-house.jpg",
+    "description": "Family house in Katoyi, Karisimbi, suited to long-term living; contact the owner for terms."
+  },
+  {
+    "slug": "virunga-apartment",
+    "neighborhood": "Virunga",
+    "area": "Karisimbi",
+    "propertyType": "One Room Apartment",
+    "dailyPriceUsd": 35,
+    "acceptsLongStay": true,
+    "availability": "taken",
+    "photo": "seed-virunga-apartment.png.jpg",
+    "uploadName": "seed-virunga-apartment.jpg",
+    "description": "One room apartment in Virunga, Karisimbi, offering daily rates and long-stay options."
+  },
+  {
+    "slug": "ville-apartment",
+    "neighborhood": "Ville",
+    "area": "Goma",
+    "propertyType": "Two Bedroom Apartment",
+    "dailyPriceUsd": 45,
+    "acceptsLongStay": true,
+    "availability": "available",
+    "photo": "seed-ville-apartment.png.jpg",
+    "uploadName": "seed-ville-apartment.jpg",
+    "description": "Two bedroom apartment in Ville, Goma, near the city centre; daily and long-stay offers."
+  }
+]
