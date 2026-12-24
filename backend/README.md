@@ -56,6 +56,21 @@ Photos are stored in `UPLOADS_DIR` (`backend/uploads` locally, `/app/uploads` on
 
 Only the seeker and the listing owner can read or write a conversation; everyone else gets `404`. Messages max 2000 characters. Existing conversations stay readable when a listing is later marked taken or archived. Email notifications (FR-28) and closing conversations (FR-29) are Phase 2.
 
+## API: administration and moderation (MVP)
+
+All endpoints below require an `admin` role (`authenticate` + `requireRole("admin")`); other users get `403`.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/admin/listings` | All listings, including unpublished/archived and suspended-owner listings, with owner details and photo count (FR-33) |
+| `GET` | `/api/admin/listings/:id` | Listing detail, all photos and moderation history (FR-33, BR-13) |
+| `GET` | `/api/admin/accounts` | All accounts with roles, status and listing count (FR-33) |
+| `GET` | `/api/admin/accounts/:id` | Account detail, their listings and moderation history (FR-33, BR-13) |
+| `POST` | `/api/admin/listings/:id/unpublish` | `{ reason }` (5–1000 chars): archives the listing and records the reason + date (FR-34, BR-13) |
+| `POST` | `/api/admin/accounts/:id/suspend` | `{ reason }` (5–1000 chars): suspends the account, revokes active sessions and records the reason + date (FR-34, BR-13/14) |
+
+Affected users can read the reason and date via `GET /api/me/moderation-actions`, and listing owners/administrators also see `moderationActions` on `GET /api/listings/:id`. Unpublished listings and suspended-owner listings are hidden from public browsing (BR-14), while existing conversations remain readable (FR-30). Reporting (FR-31/32) and pre-approval (FR-35) are Phase 2.
+
 ## Sample apartments (TECH-03 / #12)
 
 `npm run seed` runs the migrations and loads the 7 sample apartments with a separate `neighborhood` field, a property type from the fixed BR-02 list, optional daily price in USD, long-stay flag, availability, and a photo. The source photos live in `backend/seed/photos/` and are copied into `UPLOADS_DIR` under clean `.jpg` names. Re-running the script updates the existing rows instead of creating duplicates; favorites are intentionally not seeded (they belong to each user).
@@ -98,6 +113,7 @@ The backend image is built from `backend/Dockerfile`. It waits for the dev datab
 - `src/routes/auth.js`: registration, login, logout, current user.
 - `src/routes/listings.js`: reference data, browsing, owner CRUD, availability.
 - `src/routes/messages.js`: conversations, inbox, ordered messages and read state.
+- `src/routes/admin.js`: admin overview, unpublish/suspend actions and recorded reasons.
 - `src/uploads.js`: photo upload validation, storage and cleanup.
 - `src/errors.js`, `src/validation.js`: error handling and input validation.
 - `migrations/`: versioned SQL migrations.

@@ -6,6 +6,7 @@ import { asyncHandler, errorHandler, HttpError } from "./errors.js";
 import { authRouter } from "./routes/auth.js";
 import { listingsRouter } from "./routes/listings.js";
 import { messagesRouter } from "./routes/messages.js";
+import { adminRouter } from "./routes/admin.js";
 
 export function createApp() {
   const app = express();
@@ -34,6 +35,7 @@ export function createApp() {
   app.use("/api/auth", authRouter);
   app.use("/api", listingsRouter);
   app.use("/api", messagesRouter);
+  app.use("/api", adminRouter);
 
   // Uploaded listing photos (filenames are random UUIDs; never serve dotfiles).
   app.use(
