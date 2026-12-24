@@ -112,6 +112,22 @@ services:
     networks:
       - kwetu-solution-network
 
+  # --------------------------- Frontend (React) -------------------------------
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: kwetu-solution-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-6080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - kwetu-solution-network
+
   # ------------------------------ PgAdmin -------------------------------------
 
   pgadmin:
