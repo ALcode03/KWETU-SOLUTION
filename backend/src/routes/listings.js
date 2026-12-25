@@ -286,15 +286,34 @@ listingsRouter.get("/listings/:id", asyncHandler(async (req, res) => {
   }
 
   const isPublic = row.publication_status_code === "published" && row.owner_account_status === "active";
+  const user = await optionalUser(req);
 
-  if (!isPublic) {
-    const user = await optionalUser(req);
-    if (!user || !canModifyListing(user, row)) {
-      throw new HttpError(404, "not_found", "Listing not found.");
-    }
+  if (!isPublic && (!user || !canModifyListing(user, row))) {
+    throw new HttpError(404, "not_found", "Listing not found.");
   }
 
-  const listing = await fetchFormattedListing(query, id);
+  // BR-13 / US24: the owner (and administrators) can read why a listing was unpublished.
+  const extra = {};
+  if (user && canModifyListing(user, row)) {
+    const { rows: actionRows } = await query(
+      `SELECT ma.reason, ma.created_at, mat.code AS action_type,
+              admin.display_name AS admin_display_name
+         FROM moderation_actions ma
+         JOIN moderation_action_types mat ON mat.id = ma.action_type_id
+         JOIN users admin ON admin.id = ma.admin_id
+        WHERE ma.listing_id = $1
+        ORDER BY ma.created_at DESC, ma.id DESC`,
+      [id],
+    );
+    extra.moderationActions = actionRows.map((action) => ({
+      actionType: action.action_type,
+      reason: action.reason,
+      createdAt: action.created_at,
+      adminDisplayName: action.admin_display_name,
+    }));
+  }
+
+  const listing = await fetchFormattedListing(query, id, extra);
   res.json({ listing });
 }));
 

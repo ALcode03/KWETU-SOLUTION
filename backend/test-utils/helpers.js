@@ -87,6 +87,14 @@ export async function registerUser(baseUrl, displayName = "Test User") {
   return { ...response.data.user, token: response.data.token };
 }
 
+export async function promoteToAdmin(userId) {
+  const { rows } = await pool.query("SELECT id FROM roles WHERE name = 'admin'");
+  await pool.query(
+    "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    [userId, rows[0].id],
+  );
+}
+
 export async function cleanupCreatedUsers() {
   if (createdUserIds.length === 0) return;
 
