@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth.jsx";
 import { ErrorBanner } from "../components.jsx";
+import { PASSWORD_PATTERN, PASSWORD_TITLE, PasswordField } from "../password.jsx";
 
 function safeNext(value) {
   return value && value.startsWith("/") && !value.startsWith("//") ? value : "/listings";
@@ -39,9 +40,13 @@ export function Login() {
         <label>Email
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
         </label>
-        <label>Password
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
-        </label>
+        <PasswordField
+          id="login-password"
+          label="Password"
+          value={password}
+          onChange={setPassword}
+          autoComplete="current-password"
+        />
         <button type="submit" className="btn btn-primary" disabled={submitting}>
           {submitting ? "Signing in…" : "Log in"}
         </button>
@@ -64,6 +69,12 @@ export function Register() {
   async function handleSubmit(event) {
     event.preventDefault();
     setError(null);
+
+    if (password.length < 8 || password.length > 128 || !/[A-Z]/.test(password)) {
+      setError(new Error("Password must be 8 to 128 characters and include at least one capital letter (A-Z)."));
+      return;
+    }
+
     setSubmitting(true);
     try {
       await register(displayName, email, password);
@@ -87,9 +98,18 @@ export function Register() {
         <label>Email
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
         </label>
-        <label>Password (at least 8 characters)
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" />
-        </label>
+        <PasswordField
+          id="register-password"
+          label="Password"
+          value={password}
+          onChange={setPassword}
+          autoComplete="new-password"
+          minLength={8}
+          maxLength={128}
+          pattern={PASSWORD_PATTERN}
+          title={PASSWORD_TITLE}
+          showRequirements
+        />
         <button type="submit" className="btn btn-primary" disabled={submitting}>
           {submitting ? "Creating account…" : "Sign up"}
         </button>

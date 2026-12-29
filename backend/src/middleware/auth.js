@@ -1,14 +1,15 @@
-import { resolveSession } from "../auth.js";
+import { resolveSession } from "../services/authService.js";
 import { asyncHandler, HttpError } from "../errors.js";
 
-function extractToken(req) {
+export function extractBearerToken(req) {
   const header = req.headers.authorization || "";
-  const [scheme, token] = header.split(" ");
-  return scheme === "Bearer" && token ? token : null;
+  if (typeof header !== "string") return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match ? match[1] : null;
 }
 
 export const authenticate = asyncHandler(async (req, res, next) => {
-  const token = extractToken(req);
+  const token = extractBearerToken(req);
 
   if (!token) {
     throw new HttpError(401, "unauthorized", "Authentication required.");
@@ -26,6 +27,20 @@ export const authenticate = asyncHandler(async (req, res, next) => {
 
   req.user = user;
   req.sessionToken = token;
+  next();
+});
+
+// Populates req.user when a valid Bearer token is supplied (for public pages that
+// also show extra information to owners/admins), without rejecting anonymous users.
+export const optionalAuthenticate = asyncHandler(async (req, res, next) => {
+  const token = extractBearerToken(req);
+  if (!token) return next();
+
+  const user = await resolveSession(token);
+  if (user && user.accountStatus === "active") {
+    req.user = user;
+    req.sessionToken = token;
+  }
   next();
 });
 

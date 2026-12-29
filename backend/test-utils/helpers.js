@@ -3,19 +3,22 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
+process.env.NODE_ENV = "test";
+
 const backendDir = fileURLToPath(new URL("../", import.meta.url));
 const rootEnvPath = fileURLToPath(new URL("../../.env", import.meta.url));
-dotenv.config({ path: rootEnvPath });
+dotenv.config({ path: rootEnvPath, quiet: true });
 
-const testDbUrl =
+// Always target the dedicated test database, even when DATABASE_URL points to dev in .env.
+// Falls back to Compose defaults so `npm test` works on a fresh clone with no .env file.
+const testDbUser = process.env.TEST_DB_USER || "tester";
+const testDbPassword = process.env.TEST_DB_PASSWORD || "change_me_test_password";
+const testDbName = process.env.TEST_DB_NAME || "kwetu_solution_db_test";
+const testDbPort = process.env.TEST_DB_PORT || 5511;
+
+process.env.DATABASE_URL =
   process.env.TEST_DATABASE_URL ||
-  (process.env.TEST_DB_USER && process.env.TEST_DB_PASSWORD && process.env.TEST_DB_NAME
-    ? `postgresql://${encodeURIComponent(process.env.TEST_DB_USER)}:${encodeURIComponent(process.env.TEST_DB_PASSWORD)}@127.0.0.1:${process.env.TEST_DB_PORT || 5511}/${process.env.TEST_DB_NAME}`
-    : null);
-
-if (testDbUrl) {
-  process.env.DATABASE_URL = testDbUrl;
-}
+  `postgresql://${encodeURIComponent(testDbUser)}:${encodeURIComponent(testDbPassword)}@127.0.0.1:${testDbPort}/${testDbName}`;
 
 export const { createApp } = await import("../src/app.js");
 export const { pool, closePool } = await import("../src/db.js");
@@ -46,9 +49,9 @@ export async function startTestServer() {
   };
 }
 
-export async function request(baseUrl, path, { method = "GET", body, token } = {}) {
-  const headers = {};
-  if (body !== undefined && !(body instanceof FormData)) {
+export async function request(baseUrl, path, { method = "GET", body, token, headers: extraHeaders } = {}) {
+  const headers = { ...(extraHeaders || {}) };
+  if (body !== undefined && !(body instanceof FormData) && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
     headers["content-type"] = "application/json";
   }
   if (token) headers.authorization = `Bearer ${token}`;
@@ -69,16 +72,16 @@ export async function request(baseUrl, path, { method = "GET", body, token } = {
     }
   }
 
-  return { status: response.status, data };
+  return { status: response.status, data, headers: response.headers };
 }
 
 export const createdUserIds = [];
 
-export async function registerUser(baseUrl, displayName = "Test User") {
+export async function registerUser(baseUrl, displayName = "Test User", password = "SecurePassword123") {
   const email = `kwetu-test-${randomUUID()}@example.com`;
   const response = await request(baseUrl, "/api/auth/register", {
     method: "POST",
-    body: { displayName, email, password: "securePassword123" },
+    body: { displayName, email, password },
   });
   if (response.status !== 201) {
     throw new Error(`Failed to register test user: ${JSON.stringify(response.data)}`);

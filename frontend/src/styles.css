@@ -300,3 +300,69 @@ h3 { font-size: 1.05rem; }
   .admin-layout { grid-template-columns: minmax(260px, 340px) 1fr; }
   .footer-grid { grid-template-columns: 2fr 1fr; }
 }
+
+/* Password visibility, requirements checklist, and Caps Lock hint */
+.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 0.9rem; }
+.field > label { font-weight: 600; }
+.field small { font-weight: 400; color: var(--muted); }
+.password-field { display: flex; align-items: stretch; gap: 8px; width: 100%; min-width: 0; }
+.password-field input { flex: 1 1 auto; min-width: 0; width: auto; }
+.password-toggle {
+  flex: 0 0 auto;
+  min-width: 64px;
+  padding: 0 12px;
+  border: 1px solid #c7d4cb;
+  border-radius: 8px;
+  background: var(--green-100);
+  color: var(--green-900);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.password-toggle:hover { background: #d2e8d9; }
+.password-toggle:focus-visible { outline: 2px solid var(--green-700); outline-offset: 2px; }
+.password-requirements {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  background: #f2f7f4;
+  border-radius: 8px;
+  font-weight: 500;
+  font-size: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.password-requirements li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.password-requirements .req-met { color: var(--green-700); }
+.password-requirements .req-unmet { color: var(--muted); }
+.req-icon { font-weight: 800; width: 14px; text-align: center; }
+.caps-lock-hint {
+  margin: 2px 0 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #fff8eb;
+  border: 1px solid #f4d9a6;
+  color: #7c4a03;
+  font-weight: 600;
+  font-size: 0.83rem;
+}
+
+/* Listing photo compression feedback */
+.photo-notice { margin: 6px 0 0; padding: 8px 12px; font-weight: 500; font-size: 0.85rem; }
+.selected-photo-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.selected-photo-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font-weight: 500;
+  font-size: 0.85rem;
+}
+.selected-photo-name { min-width: 0; overflow-wrap: anywhere; }

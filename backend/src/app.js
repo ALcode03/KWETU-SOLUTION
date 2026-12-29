@@ -1,8 +1,12 @@
 import express from "express";
-import cors from "cors";
-import { config } from "./config.js";
-import { checkDatabaseConnection } from "./db.js";
-import { asyncHandler, errorHandler, HttpError } from "./errors.js";
+import { config } from "./config/env.js";
+import { checkDatabaseConnection } from "./db/pool.js";
+import { asyncHandler } from "./errors.js";
+import { securityHeaders } from "./middleware/securityHeaders.js";
+import { corsMiddleware } from "./middleware/cors.js";
+import { requestContext } from "./middleware/requestContext.js";
+import { apiRateLimiter } from "./middleware/rateLimit.js";
+import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 import { authRouter } from "./routes/auth.js";
 import { listingsRouter } from "./routes/listings.js";
 import { messagesRouter } from "./routes/messages.js";
@@ -11,9 +15,14 @@ import { adminRouter } from "./routes/admin.js";
 export function createApp() {
   const app = express();
 
+  // Disable framework fingerprint header; only trust proxy headers when configured.
+  app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxyHops);
-  app.use(cors({ origin: config.corsOrigin || true }));
-  app.use(express.json({ limit: "1mb" }));
+
+  app.use(requestContext);
+  app.use(securityHeaders);
+  app.use(corsMiddleware);
+  app.use(express.json({ limit: config.jsonBodyLimit }));
 
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", service: "kwetu-backend" });
@@ -25,35 +34,37 @@ export function createApp() {
       try {
         await checkDatabaseConnection();
         res.json({ status: "ok", database: "connected" });
-      } catch (error) {
-        console.error("Database health check failed:", error.message);
+      } catch {
         res.status(503).json({ status: "error", database: "unavailable" });
       }
     }),
   );
+
+  // General API rate ceiling (authentication endpoints add stricter per-account limits).
+  app.use("/api", apiRateLimiter);
 
   app.use("/api/auth", authRouter);
   app.use("/api", listingsRouter);
   app.use("/api", messagesRouter);
   app.use("/api", adminRouter);
 
-  // Uploaded listing photos (filenames are random UUIDs; never serve dotfiles).
+  // Uploaded listing photos: random UUID filenames, dotfiles denied, no directory listing.
   app.use(
     "/uploads",
     express.static(config.uploadsDir, {
       dotfiles: "deny",
       index: false,
+      fallthrough: true,
       setHeaders(res) {
         res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; sandbox");
+        res.setHeader("Cross-Origin-Resource-Policy", "same-site");
         res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       },
     }),
   );
 
-  app.use((req, res, next) => {
-    next(new HttpError(404, "not_found", "Endpoint not found."));
-  });
-
+  app.use(notFoundHandler);
   app.use(errorHandler);
 
   return app;

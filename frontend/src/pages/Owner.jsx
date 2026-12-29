@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import { ErrorBanner, ListingCard, Spinner, StatusBadge } from "../components.jsx";
+import {
+  MAX_LISTING_PHOTOS,
+  SERVER_MAX_PHOTO_BYTES,
+  formatBytes,
+  prepareListingPhotos,
+} from "../imageCompression.js";
 
 export function OwnerListings() {
   const { api: authedApi } = useAuth();
@@ -131,9 +137,13 @@ export function ListingForm() {
   const [existingPhotos, setExistingPhotos] = useState([]);
   const [removedPhotoIds, setRemovedPhotoIds] = useState([]);
   const [files, setFiles] = useState([]);
+  const [photoNotice, setPhotoNotice] = useState("");
+  const [processingPhotos, setProcessingPhotos] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const formRef = useRef(null);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     Promise.all([
@@ -163,9 +173,57 @@ export function ListingForm() {
     );
   }
 
+  async function handleFilesSelected(event) {
+    const input = event.currentTarget;
+    const selected = Array.from(input.files || []);
+    // Allow re-selecting the same file after removing it or fixing an error.
+    input.value = "";
+    if (selected.length === 0) return;
+
+    setError(null);
+    setPhotoNotice("");
+    setProcessingPhotos(true);
+
+    try {
+      // Compress/convert in the browser so large phone photos never hit the 5 MB wall.
+      const prepared = await prepareListingPhotos(selected);
+      setFiles(prepared);
+      const originalTotal = selected.reduce((sum, item) => sum + item.size, 0);
+      const preparedTotal = prepared.reduce((sum, item) => sum + item.size, 0);
+      setPhotoNotice(
+        preparedTotal < originalTotal
+          ? `Ready to upload: ${prepared.length} photo(s) compressed from ${formatBytes(originalTotal)} to ${formatBytes(preparedTotal)}.`
+          : `Ready to upload: ${prepared.length} photo(s) (${formatBytes(preparedTotal)}).`,
+      );
+    } catch (err) {
+      setError(err);
+    } finally {
+      setProcessingPhotos(false);
+    }
+  }
+
+  function removeSelectedPhoto(index) {
+    setFiles((current) => current.filter((_, i) => i !== index));
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     setError(null);
+
+    const totalPhotos = remainingPhotosCount() + files.length;
+    if (totalPhotos < 1) {
+      setError(new Error("Upload at least one photo of your place before publishing."));
+      return;
+    }
+    if (totalPhotos > MAX_LISTING_PHOTOS) {
+      setError(new Error(`A listing can have at most ${MAX_LISTING_PHOTOS} photos. Please remove some.`));
+      return;
+    }
+    if (!dailyPriceUsd.trim() && !acceptsLongStay) {
+      setError(new Error("Provide a daily price, offer long stay, or both."));
+      return;
+    }
+
     setSubmitting(true);
     try {
       const form = new FormData();
@@ -192,6 +250,10 @@ export function ListingForm() {
     }
   }
 
+  function remainingPhotosCount() {
+    return existingPhotos.filter((photo) => !removedPhotoIds.includes(photo.id)).length;
+  }
+
   if (loading) return <section className="container narrow page-section"><Spinner label="Loading form…" /></section>;
 
   const remainingPhotos = existingPhotos.filter((photo) => !removedPhotoIds.includes(photo.id));
@@ -201,9 +263,9 @@ export function ListingForm() {
       <Link to="/my-listings" className="back-link">← Back to my listings</Link>
       <h1>{isEdit ? "Edit listing" : "Add a listing"}</h1>
       <p className="muted">Your listing is published immediately. You can mark it taken or archive it later.</p>
-      <ErrorBanner error={error} onRetry={() => setError(null)} />
+      <ErrorBanner error={error} onRetry={() => { setError(null); formRef.current?.requestSubmit(); }} />
 
-      <form className="form-stack" onSubmit={handleSubmit}>
+      <form ref={formRef} className="form-stack" onSubmit={handleSubmit}>
         <label>
           Neighborhood
           <input
@@ -272,18 +334,48 @@ export function ListingForm() {
           </fieldset>
         )}
 
-        <label>
-          {isEdit ? "Add more photos" : "Photos"} (JPEG, PNG or WebP; up to 6 total, max 5 MB each)
+        <div className="field">
+          <label htmlFor="listing-photos">
+            {isEdit ? "Add more photos" : "Photos"}
+          </label>
           <input
+            ref={fileInputRef}
+            id="listing-photos"
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic"
             multiple
-            onChange={(e) => setFiles(Array.from(e.target.files || []))}
+            disabled={processingPhotos || submitting}
+            onChange={handleFilesSelected}
           />
-        </label>
+          <small>
+            JPG, PNG, WebP or iPhone HEIC. Photos are automatically resized and compressed in your browser
+            (up to {MAX_LISTING_PHOTOS} total, max {formatBytes(SERVER_MAX_PHOTO_BYTES)} each after compression).
+            Currently {remainingPhotos.length + files.length} of {MAX_LISTING_PHOTOS} photos ready.
+          </small>
+          {processingPhotos && <p className="small-muted" role="status">Compressing your photos…</p>}
+          {!processingPhotos && photoNotice && <p className="success-banner photo-notice">{photoNotice}</p>}
+          {files.length > 0 && (
+            <ul className="selected-photo-list" aria-label="Selected photos ready to upload">
+              {files.map((file, index) => (
+                <li key={`${file.name}-${index}`}>
+                  <span className="selected-photo-name">{file.name} ({formatBytes(file.size)})</span>
+                  <button
+                    type="button"
+                    className="btn btn-small btn-outline"
+                    disabled={processingPhotos || submitting}
+                    onClick={() => removeSelectedPhoto(index)}
+                    aria-label={`Remove ${file.name}`}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
-        <button type="submit" className="btn btn-primary btn-large" disabled={submitting}>
-          {submitting ? "Saving…" : isEdit ? "Save changes" : "Publish listing"}
+        <button type="submit" className="btn btn-primary btn-large" disabled={submitting || processingPhotos}>
+          {submitting ? "Saving…" : processingPhotos ? "Compressing photos…" : isEdit ? "Save changes" : "Publish listing"}
         </button>
       </form>
     </section>

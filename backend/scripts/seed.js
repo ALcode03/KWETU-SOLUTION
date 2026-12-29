@@ -1,31 +1,66 @@
-// Idempotent seed loader for the sample apartments from Project Definition / old prototype.
-// Usage: npm run seed (runs migrations first, then loads/updates the 7 sample listings).
+// Idempotent seed loader for the 7 sample apartments in Goma (Project Definition).
+// Usage:
+//   npm run seed                        (runs migrations first, then loads/updates samples)
+//   RUN_SEED=true (Docker entrypoint)   (same, on container startup)
 import { execFileSync } from "node:child_process";
 import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { logger } from "../src/utils/logger.js";
 
-// Load env the same way the app does (backend/.env then repo root .env), then allow
-// TEST_DATABASE_URL to drive the script when running against the test database.
 const backendDir = fileURLToPath(new URL("../", import.meta.url));
-dotenv.config({ path: path.join(backendDir, ".env") });
-dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
+dotenv.config({ path: path.join(backendDir, ".env"), quiet: true });
+dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)), quiet: true });
+
+// Allow TEST_DATABASE_URL to drive the script explicitly when seeding a test DB.
 if (!process.env.DATABASE_URL && process.env.TEST_DATABASE_URL) {
   process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 }
-if (!process.env.DATABASE_URL && process.env.TEST_DB_USER && process.env.TEST_DB_PASSWORD && process.env.TEST_DB_NAME) {
-  process.env.DATABASE_URL = `postgresql://${encodeURIComponent(process.env.TEST_DB_USER)}:${encodeURIComponent(process.env.TEST_DB_PASSWORD)}@127.0.0.1:${process.env.TEST_DB_PORT || 5511}/${process.env.TEST_DB_NAME}`;
-}
 
-const { hashPassword } = await import("../src/auth.js");
-const { config } = await import("../src/config.js");
-const { closePool, getClient } = await import("../src/db.js");
+const { hashPassword } = await import("../src/utils/password.js");
+const { config } = await import("../src/config/env.js");
+const { closePool, withTransaction } = await import("../src/db/pool.js");
+const refRepo = await import("../src/repositories/referenceRepository.js");
 const apartments = (await import("../seed/sample-apartments.json", { with: { type: "json" } })).default;
 
 const photosDir = fileURLToPath(new URL("../seed/photos/", import.meta.url));
-const seedOwnerEmail = process.env.SEED_OWNER_EMAIL || "demo-owner@kwetu.local";
-const seedOwnerPassword = process.env.SEED_OWNER_PASSWORD || "KwetuSeed123!";
+const seedOwnerEmail = (process.env.SEED_OWNER_EMAIL || "demo-owner@kwetu.local").trim().toLowerCase();
+const hasCustomSeedPassword = Boolean(process.env.SEED_OWNER_PASSWORD?.trim());
+const seedOwnerPassword = process.env.SEED_OWNER_PASSWORD?.trim() || "KwetuSeed123!";
+
+// The demo owner password is for local/demo databases only.
+if (config.isProduction && !hasCustomSeedPassword) {
+  throw new Error(
+    "Refusing to seed a default demo-owner password in production. " +
+      "Set a strong SEED_OWNER_PASSWORD (with a capital letter and at least 8 characters) or disable RUN_SEED.",
+  );
+}
+
+if (!seedOwnerEmail.includes("@")) {
+  throw new Error("SEED_OWNER_EMAIL must be a valid email address.");
+}
+
+// Resolve photo filenames safely: never allow path traversal outside backend/seed/photos
+// or arbitrary target names in the public uploads directory (NFR-07).
+function resolveSeedPhotoPaths(apartment) {
+  const sourceName = String(apartment.photo || "");
+  if (!sourceName || path.basename(sourceName) !== sourceName || !/^[A-Za-z0-9._-]+$/.test(sourceName)) {
+    throw new Error(`Unsafe seed photo filename: ${sourceName}`);
+  }
+
+  const uploadName = String(apartment.uploadName || "");
+  if (!/^seed-[a-z0-9-]+\.jpg$/.test(uploadName)) {
+    throw new Error(`Unsafe seed uploadName (must match seed-<slug>.jpg): ${uploadName}`);
+  }
+
+  const sourcePath = path.resolve(photosDir, sourceName);
+  if (path.dirname(sourcePath) !== path.resolve(photosDir)) {
+    throw new Error(`Seed photo escapes photos directory: ${sourceName}`);
+  }
+
+  return { sourcePath, uploadName };
+}
 
 function runMigrations() {
   const migrateBin = fileURLToPath(
@@ -38,44 +73,25 @@ function runMigrations() {
   });
 }
 
-async function getCodeId(client, table, code) {
-  const { rows } = await client.query(`SELECT id FROM ${table} WHERE code = $1`, [code]);
-  if (!rows[0]) throw new Error(`Missing '${code}' seed in ${table}. Run migrations first.`);
-  return rows[0].id;
-}
-
 async function getPropertyTypeId(client, name) {
-  // BR-02: every seeded apartment must use a property type from the fixed list.
-  const { rows } = await client.query("SELECT id FROM property_types WHERE lower(name) = lower($1)", [name]);
-  if (!rows[0]) {
-    throw new Error(`Unknown property type '${name}'. Allowed: Studio, One Room Apartment, Two Bedroom Apartment, Family House.`);
+  const row = await refRepo.findPropertyType(client, { propertyTypeName: name });
+  if (!row) {
+    throw new Error(
+      `Unknown property type '${name}'. Allowed: Studio, One Room Apartment, Two Bedroom Apartment, Family House.`,
+    );
   }
-  return rows[0].id;
-}
-
-async function getOrCreateNeighborhoodId(client, name) {
-  await client.query(
-    "INSERT INTO neighborhoods (name) VALUES ($1) ON CONFLICT (lower(name)) DO NOTHING",
-    [name],
-  );
-  const { rows } = await client.query(
-    "SELECT id FROM neighborhoods WHERE lower(name) = lower($1)",
-    [name],
-  );
-  return rows[0].id;
+  return row.id;
 }
 
 async function getOrCreateSeedOwner(client) {
-  const { rows: statusRows } = await client.query(
-    "SELECT id FROM account_statuses WHERE code = 'active'",
-  );
+  const activeStatusId = await refRepo.getStatusId(client, "account_statuses", "active");
   const passwordHash = await hashPassword(seedOwnerPassword);
 
   await client.query(
     `INSERT INTO users (display_name, email, password_hash, account_status_id)
      VALUES ('Kwetu Demo Owner', $1, $2, $3)
      ON CONFLICT (email) DO NOTHING`,
-    [seedOwnerEmail, passwordHash, statusRows[0].id],
+    [seedOwnerEmail, passwordHash, activeStatusId],
   );
 
   const { rows: userRows } = await client.query(
@@ -95,48 +111,50 @@ async function getOrCreateSeedOwner(client) {
 }
 
 async function main() {
+  // Ensure node-pg-migrate connects to the exact database resolved by config/env.js
+  // (including DEV_DB_* defaults and root .env), even when DATABASE_URL was not exported.
+  process.env.DATABASE_URL = config.databaseUrl;
   runMigrations();
   await mkdir(config.uploadsDir, { recursive: true });
 
-  const client = await getClient();
+  // Validate all source paths BEFORE writing any file or starting the transaction.
+  const prepared = apartments.map((apartment) => ({
+    apartment,
+    ...resolveSeedPhotoPaths(apartment),
+  }));
+
   let created = 0;
   let updated = 0;
 
-  try {
-    await client.query("BEGIN");
-
+  await withTransaction(async (client) => {
     const ownerId = await getOrCreateSeedOwner(client);
-    const publishedStatusId = await getCodeId(client, "publication_statuses", "published");
-    const availableStatusId = await getCodeId(client, "availability_statuses", "available");
-    const takenStatusId = await getCodeId(client, "availability_statuses", "taken");
+    const publishedStatusId = await refRepo.getStatusId(client, "publication_statuses", "published");
+    const availableStatusId = await refRepo.getStatusId(client, "availability_statuses", "available");
+    const takenStatusId = await refRepo.getStatusId(client, "availability_statuses", "taken");
 
-    for (const apartment of apartments) {
-      const sourcePhoto = path.join(photosDir, apartment.photo);
-      // Serve with a clean .jpg name so Content-Type matches the JPEG bytes (nosniff).
-      const uploadName = apartment.uploadName || apartment.photo;
-      await copyFile(sourcePhoto, path.join(config.uploadsDir, uploadName));
+    for (const { apartment, sourcePath, uploadName } of prepared) {
+      await copyFile(sourcePath, path.join(config.uploadsDir, uploadName));
 
       const photoUrl = `/uploads/${uploadName}`;
       const propertyTypeId = await getPropertyTypeId(client, apartment.propertyType);
-      const neighborhoodId = await getOrCreateNeighborhoodId(client, apartment.neighborhood);
+      const neighborhoodRow = await refRepo.upsertNeighborhood(client, apartment.neighborhood);
       const availabilityStatusId =
         apartment.availability === "taken" ? takenStatusId : availableStatusId;
 
-      // The deterministic photo URL is the stable key for re-runs: no duplicate listings.
+      // Deterministic photo URL is the stable idempotency key (safe under concurrent runs).
       const { rows: existing } = await client.query(
         `SELECT l.id
            FROM listings l
            JOIN listing_photos p ON p.listing_id = l.id
           WHERE p.image_url = $1
           ORDER BY l.id
-          LIMIT 1`,
+          LIMIT 1
+          FOR UPDATE OF l`,
         [photoUrl],
       );
 
-      let listingId;
-
       if (existing[0]) {
-        listingId = existing[0].id;
+        const listingId = existing[0].id;
         await client.query(
           `UPDATE listings
               SET owner_id = $1,
@@ -151,7 +169,7 @@ async function main() {
             WHERE id = $9`,
           [
             ownerId,
-            neighborhoodId,
+            neighborhoodRow.id,
             propertyTypeId,
             publishedStatusId,
             availabilityStatusId,
@@ -183,7 +201,7 @@ async function main() {
            RETURNING id`,
           [
             ownerId,
-            neighborhoodId,
+            neighborhoodRow.id,
             propertyTypeId,
             publishedStatusId,
             availabilityStatusId,
@@ -192,7 +210,7 @@ async function main() {
             apartment.acceptsLongStay,
           ],
         );
-        listingId = rows[0].id;
+        const listingId = rows[0].id;
         await client.query(
           "INSERT INTO listing_photos (listing_id, image_url, position) VALUES ($1, $2, 1)",
           [listingId, photoUrl],
@@ -200,19 +218,20 @@ async function main() {
         created += 1;
       }
     }
+  });
 
-    await client.query("COMMIT");
-    console.log(`Seed complete: ${created} created, ${updated} updated (${apartments.length} sample apartments).`);
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-    await closePool();
-  }
+  logger.info("Seed complete", { created, updated, total: apartments.length });
+  console.log(`Seed complete: ${created} created, ${updated} updated (${apartments.length} sample apartments).`);
+  await closePool();
 }
 
-main().catch((error) => {
-  console.error("Seed failed:", error);
+main().catch(async (error) => {
+  logger.error("Seed failed", { error });
+  console.error("Seed failed:", error.message);
+  try {
+    await closePool();
+  } catch {
+    // Ignore secondary pool close errors on failure.
+  }
   process.exitCode = 1;
 });

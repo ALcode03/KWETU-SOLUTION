@@ -7,18 +7,18 @@ import dotenv from "dotenv";
 
 const backendDir = fileURLToPath(new URL("../", import.meta.url));
 const rootEnvPath = fileURLToPath(new URL("../../.env", import.meta.url));
-dotenv.config({ path: rootEnvPath });
+process.env.NODE_ENV = "test";
+dotenv.config({ path: rootEnvPath, quiet: true });
 
-// Use the dedicated test database by default, never the development database.
-const testDbUrl =
+// Always use the dedicated test database, never the development database.
+const testDbUser = process.env.TEST_DB_USER || "tester";
+const testDbPassword = process.env.TEST_DB_PASSWORD || "change_me_test_password";
+const testDbName = process.env.TEST_DB_NAME || "kwetu_solution_db_test";
+const testDbPort = process.env.TEST_DB_PORT || 5511;
+
+process.env.DATABASE_URL =
   process.env.TEST_DATABASE_URL ||
-  (process.env.TEST_DB_USER && process.env.TEST_DB_PASSWORD && process.env.TEST_DB_NAME
-    ? `postgresql://${encodeURIComponent(process.env.TEST_DB_USER)}:${encodeURIComponent(process.env.TEST_DB_PASSWORD)}@127.0.0.1:${process.env.TEST_DB_PORT || 5511}/${process.env.TEST_DB_NAME}`
-    : null);
-
-if (testDbUrl) {
-  process.env.DATABASE_URL = testDbUrl;
-}
+  `postgresql://${encodeURIComponent(testDbUser)}:${encodeURIComponent(testDbPassword)}@127.0.0.1:${testDbPort}/${testDbName}`;
 
 const { createApp } = await import("../src/app.js");
 const { pool, closePool } = await import("../src/db.js");
@@ -101,7 +101,7 @@ test("register creates a user with seeker and owner roles and hashes the passwor
   const email = uniqueEmail();
   const response = await request("/api/auth/register", {
     method: "POST",
-    body: { displayName: "  Amina  ", email: email.toUpperCase(), password: "securePassword123" },
+    body: { displayName: "  Amina  ", email: email.toUpperCase(), password: "SecurePassword123" },
   });
 
   assert.equal(response.status, 201);
@@ -117,20 +117,20 @@ test("register creates a user with seeker and owner roles and hashes the passwor
   );
   assert.equal(rows.length, 1);
   assert.ok(rows[0].password_hash.startsWith("scrypt$"));
-  assert.ok(!rows[0].password_hash.includes("securePassword123"));
+  assert.ok(!rows[0].password_hash.includes("SecurePassword123"));
 });
 
 test("register rejects duplicate email and invalid input with specific messages", async () => {
   const email = uniqueEmail();
   const first = await request("/api/auth/register", {
     method: "POST",
-    body: { displayName: "Jean", email, password: "securePassword123" },
+    body: { displayName: "Jean", email, password: "SecurePassword123" },
   });
   assert.equal(first.status, 201);
 
   const duplicate = await request("/api/auth/register", {
     method: "POST",
-    body: { displayName: "Jean 2", email, password: "securePassword123" },
+    body: { displayName: "Jean 2", email, password: "SecurePassword123" },
   });
   assert.equal(duplicate.status, 409);
   assert.equal(duplicate.data.error.code, "email_in_use");
@@ -148,12 +148,12 @@ test("login returns a session token and hides which credential was wrong", async
   const email = uniqueEmail();
   await request("/api/auth/register", {
     method: "POST",
-    body: { displayName: "Grace", email, password: "securePassword123" },
+    body: { displayName: "Grace", email, password: "SecurePassword123" },
   });
 
   const ok = await request("/api/auth/login", {
     method: "POST",
-    body: { email, password: "securePassword123" },
+    body: { email, password: "SecurePassword123" },
   });
   assert.equal(ok.status, 200);
   assert.equal(typeof ok.data.token, "string");
@@ -179,7 +179,7 @@ test("login returns a session token and hides which credential was wrong", async
 
   const suspended = await request("/api/auth/login", {
     method: "POST",
-    body: { email, password: "securePassword123" },
+    body: { email, password: "SecurePassword123" },
   });
   assert.equal(suspended.status, 403);
   assert.equal(suspended.data.error.code, "account_suspended");
@@ -189,7 +189,7 @@ test("authenticated routes require a valid session and logout revokes it", async
   const email = uniqueEmail();
   const registered = await request("/api/auth/register", {
     method: "POST",
-    body: { displayName: "Paul", email, password: "securePassword123" },
+    body: { displayName: "Paul", email, password: "SecurePassword123" },
   });
   const token = registered.data.token;
 
@@ -205,4 +205,84 @@ test("authenticated routes require a valid session and logout revokes it", async
 
   const afterLogout = await request("/api/auth/me", { token });
   assert.equal(afterLogout.status, 401);
+});
+
+test("registration requires a capital letter (A-Z), login still allows legacy lowercase passwords", async () => {
+  const noCapitalEmail = uniqueEmail();
+  const noCapital = await request("/api/auth/register", {
+    method: "POST",
+    body: { displayName: "Lower Case", email: noCapitalEmail, password: "alllowercase123" },
+  });
+  assert.equal(noCapital.status, 400);
+  assert.equal(noCapital.data.error.code, "validation_error");
+  assert.equal(noCapital.data.error.details.length, 1);
+  assert.equal(noCapital.data.error.details[0].field, "password");
+  assert.match(noCapital.data.error.details[0].message, /capital letter/i);
+
+  const tooLong = await request("/api/auth/register", {
+    method: "POST",
+    body: { displayName: "Long Pass", email: uniqueEmail(), password: `A${"a".repeat(128)}` },
+  });
+  assert.equal(tooLong.status, 400);
+
+  const okEmail = uniqueEmail();
+  const ok = await request("/api/auth/register", {
+    method: "POST",
+    body: { displayName: "Capital User", email: okEmail, password: "GomaHouse2026" },
+  });
+  assert.equal(ok.status, 201);
+
+  // Simulate an account created before the capital-letter rule existed.
+  const { hashPassword } = await import("../src/utils/password.js");
+  const legacyEmail = uniqueEmail();
+  const legacyHash = await hashPassword("legacylowerpass99");
+  const { rows: statusRows } = await pool.query(
+    "SELECT id FROM account_statuses WHERE code = 'active'",
+  );
+  await pool.query(
+    `INSERT INTO users (display_name, email, password_hash, account_status_id)
+     VALUES ('Legacy User', $1, $2, $3)`,
+    [legacyEmail, legacyHash, statusRows[0].id],
+  );
+  const legacyLogin = await request("/api/auth/login", {
+    method: "POST",
+    body: { email: legacyEmail, password: "legacylowerpass99" },
+  });
+  assert.equal(legacyLogin.status, 200);
+  assert.equal(legacyLogin.data.user.email, legacyEmail);
+});
+
+test("responses include security headers and never reflect untrusted CORS origins", async () => {
+  const health = await fetch(`${baseUrl}/api/health`);
+  assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(health.headers.get("x-frame-options"), "DENY");
+  assert.ok(health.headers.get("content-security-policy"));
+  assert.equal(health.headers.get("x-powered-by"), null);
+  assert.ok(health.headers.get("x-request-id"));
+
+  const allowed = await fetch(`${baseUrl}/api/health`, {
+    headers: { Origin: "http://localhost:6080" },
+  });
+  assert.equal(allowed.headers.get("access-control-allow-origin"), "http://localhost:6080");
+
+  const disallowed = await fetch(`${baseUrl}/api/health`, {
+    headers: { Origin: "https://evil-phishing.example" },
+  });
+  assert.equal(disallowed.headers.get("access-control-allow-origin"), null);
+});
+
+test("malformed JSON returns 400 invalid_json rather than 500, and unknown routes return 404", async () => {
+  const response = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{not valid json",
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.equal(body.error.code, "invalid_json");
+  assert.equal(JSON.stringify(body).includes("at "), false);
+
+  const missing = await request("/api/does-not-exist");
+  assert.equal(missing.status, 404);
+  assert.equal(missing.data.error.code, "not_found");
 });
