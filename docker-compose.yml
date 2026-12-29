@@ -1,124 +1,142 @@
-# Setting shared by all PostgreSQL containers
+# Kwetu Solution — canonical Compose file (Docker Compose v2+).
+#
+# Quick start on a FRESH clone (no .env file needed):
+#   docker compose up --build
+# Then open http://localhost:6080 (API reachable at http://localhost:6080/api via Nginx).
+#
+# Optional profiles (do NOT start by default, so a fresh clone only binds 2 host ports):
+#   docker compose --profile test up -d kwetu-solution-db-test   # test DB on 127.0.0.1:5511
+#   docker compose --profile tools up -d pgadmin                 # pgAdmin on 127.0.0.1:5050
+#   docker compose --profile prod up -d kwetu-solution-db-prod   # local prod-like DB (not for internet)
+#
+# Port conflicts: edit ONLY the host port variables in .env (PORT/BACKEND_PORT, DEV_DB_PORT,
+# TEST_DB_PORT, FRONTEND_PORT, PGADMIN_PORT). Container-internal ports are fixed (5432 and
+# 5000), so changing a host port NEVER breaks container-to-container connections.
+
 x-postgres: &postgres-base
+  # Keep Debian/glibc postgres:16 so existing volumes keep identical collation/locale behavior.
   image: postgres:16
-  restart: always
+  restart: unless-stopped
   command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
   networks:
     - kwetu-solution-network
 
 services:
-
-  # -------------------------- Development DB ----------------------------------
-
+  # -------------------------- Development DB (default) ------------------------
   kwetu-solution-db-dev:
     <<: *postgres-base
-    container_name: kwetu-solution-db-dev
     environment:
       TZ: UTC
       PGTZ: UTC
-      PGPORT: ${DEV_DB_CONTAINER_PORT:-5533}
       POSTGRES_DB: ${DEV_DB_NAME:-kwetu_solution_db_dev}
       POSTGRES_USER: ${DEV_DB_USER:-developer}
       POSTGRES_PASSWORD: ${DEV_DB_PASSWORD:-change_me_dev_password}
     ports:
-      - "${DEV_DB_PORT:-5533}:${DEV_DB_CONTAINER_PORT:-5533}"
+      # Bound to 127.0.0.1 only: database is never exposed to the local network/internet.
+      - "127.0.0.1:${DEV_DB_PORT:-5533}:5432"
     volumes:
       - pg_data_dev:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p $${PGPORT}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p 5432"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  # ----------------------------- Test DB --------------------------------------
-
+  # ------------------------------- Test DB (profile: test) --------------------
   kwetu-solution-db-test:
     <<: *postgres-base
-    container_name: kwetu-slution-db-test
+    profiles: ["test"]
     environment:
       TZ: UTC
       PGTZ: UTC
-      PGPORT: ${TEST_DB_CONTAINER_PORT:-5511}
       POSTGRES_DB: ${TEST_DB_NAME:-kwetu_solution_db_test}
       POSTGRES_USER: ${TEST_DB_USER:-tester}
       POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:-change_me_test_password}
     ports:
-      - "${TEST_DB_PORT:-5511}:${TEST_DB_CONTAINER_PORT:-5511}"
+      - "127.0.0.1:${TEST_DB_PORT:-5511}:5432"
     volumes:
       - pg_data_test:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p $${PGPORT}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p 5432"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  # -------------------------- Production DB -----------------------------------
-
+  # --------------------- Local prod-like DB (profile: prod) --------------------
+  # For local staging checks only. For real deployment prefer a managed PostgreSQL
+  # service and point DATABASE_URL at it over TLS.
   kwetu-solution-db-prod:
     <<: *postgres-base
-    container_name: kwetu-solution-db-prod
+    profiles: ["prod"]
     environment:
       TZ: UTC
       PGTZ: UTC
-      PGPORT: ${PROD_DB_CONTAINER_PORT:-5522}
       POSTGRES_DB: ${PROD_DB_NAME:-kwetu_solution_db_prod}
       POSTGRES_USER: ${PROD_DB_USER:-production}
-      POSTGRES_PASSWORD: ${PROD_DB_PASSWORD:-change_me_prod_password}
+      # Compose interpolates all services before profile filtering, so keep a local-only
+      # default here (bound to 127.0.0.1 behind profile "prod") and set a strong value in .env.
+      POSTGRES_PASSWORD: ${PROD_DB_PASSWORD:-change_me_local_prod_password}
     ports:
-      - "${PROD_DB_PORT:-5522}:${PROD_DB_CONTAINER_PORT:-5522}"
+      - "127.0.0.1:${PROD_DB_PORT:-5522}:5432"
     volumes:
       - pg_data_prod:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p $${PGPORT}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -p 5432"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  # ------------------------------ Backend API ---------------------------------
-
+  # --------------------------- Backend API (default) --------------------------
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: kwetu-solution-backend
     restart: unless-stopped
-    env_file:
-      - ./.env
+    # Explicit allowlist of environment variables — never inject the entire .env file
+    # (keeps unrelated secrets like PROD_DB_PASSWORD, PGADMIN_PASSWORD, API_KEY out of the API container).
     environment:
       NODE_ENV: ${NODE_ENV:-development}
-      PORT: ${PORT:-5000}
-      # Inside Compose we reach PostgreSQL by service name, not 127.0.0.1.
-      DATABASE_URL: postgresql://${DEV_DB_USER:-developer}:${DEV_DB_PASSWORD:-change_me_dev_password}@kwetu-solution-db-dev:${DEV_DB_CONTAINER_PORT:-5533}/${DEV_DB_NAME:-kwetu_solution_db_dev}
+      PORT: 5000 # fixed container-internal port; host port is BACKEND_PORT / PORT below
+      # Inside Compose, PostgreSQL is always reached by service name on port 5432.
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://${DEV_DB_USER:-developer}:${DEV_DB_PASSWORD:-change_me_dev_password}@kwetu-solution-db-dev:5432/${DEV_DB_NAME:-kwetu_solution_db_dev}}
+      AUTH_API_JWT_SECRET_KEY: ${AUTH_API_JWT_SECRET_KEY:-kwetu-local-dev-only-jwt-secret-7f3a9c1e5b2d4806-not-for-production}
+      AUTH_SESSION_TTL_SECONDS: ${AUTH_SESSION_TTL_SECONDS:-604800}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:6080,http://127.0.0.1:6080}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
       DB_IDLE_TIMEOUT_MS: ${DB_IDLE_TIMEOUT_MS:-30000}
       DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-5000}
       UPLOADS_DIR: /app/uploads
       RUN_SEED: ${RUN_SEED:-false}
+      SEED_OWNER_PASSWORD: ${SEED_OWNER_PASSWORD:-}
       MAX_PHOTO_BYTES: ${MAX_PHOTO_BYTES:-5242880}
       MAX_PHOTOS_PER_LISTING: ${MAX_PHOTOS_PER_LISTING:-6}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      AUTH_LOGIN_RATE_LIMIT_MAX: ${AUTH_LOGIN_RATE_LIMIT_MAX:-10}
+      AUTH_REGISTER_RATE_LIMIT_MAX: ${AUTH_REGISTER_RATE_LIMIT_MAX:-30}
     volumes:
       - kwetu_uploads:/app/uploads
     ports:
-      - "${PORT:-5000}:${PORT:-5000}"
+      # Host port for direct API access (optional — the frontend proxies /api via Nginx).
+      # Set BACKEND_PORT=5005 in .env if you also run `npm run dev` on host port 5000.
+      - "${BACKEND_PORT:-${PORT:-5000}}:5000"
     depends_on:
       kwetu-solution-db-dev:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://localhost:$${PORT}/api/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5000/api/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 15s
     networks:
       - kwetu-solution-network
 
-  # --------------------------- Frontend (React) -------------------------------
-
+  # --------------------------- Frontend React + Nginx (default) ---------------
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: kwetu-solution-frontend
     restart: unless-stopped
     ports:
       - "${FRONTEND_PORT:-6080}:80"
@@ -128,34 +146,27 @@ services:
     networks:
       - kwetu-solution-network
 
-  # ------------------------------ PgAdmin -------------------------------------
-
+  # ------------------------------- pgAdmin (profile: tools) -------------------
   pgadmin:
     image: dpage/pgadmin4:latest
-    container_name: kwetu-solution-rdbms
-    restart: always
+    profiles: ["tools"]
+    restart: unless-stopped
     environment:
       TZ: UTC
-      PGADMIN_LISTEN_PORT: ${PGADMIN_CONTAINER_PORT:-80}
+      PGADMIN_LISTEN_PORT: 80
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-developer@example.com}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-change_me_pgadmin_password}
       PGADMIN_CONFIG_SERVER_MODE: "False"
       PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
     ports:
-      - "${PGADMIN_PORT:-5050}:${PGADMIN_CONTAINER_PORT:-80}"
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
     volumes:
       - pgadmin_data:/var/lib/pgadmin
     depends_on:
       kwetu-solution-db-dev:
         condition: service_healthy
-      kwetu-solution-db-test:
-        condition: service_healthy
-      kwetu-solution-db-prod:
-        condition: service_healthy
     networks:
       - kwetu-solution-network
-
-# ------------------------------ Volumes ---------------------------------------
 
 volumes:
   pg_data_dev:
@@ -163,8 +174,6 @@ volumes:
   pg_data_prod:
   pgadmin_data:
   kwetu_uploads:
-
-# ------------------------------ Networks --------------------------------------
 
 networks:
   kwetu-solution-network:

@@ -197,7 +197,7 @@ test("FR-34/BR-13/BR-14: suspend revokes sessions, hides listings and records a 
 
   const login = await request(baseUrl, "/api/auth/login", {
     method: "POST",
-    body: { email: owner.email, password: "securePassword123" },
+    body: { email: owner.email, password: "SecurePassword123" },
   });
   assert.equal(login.status, 403);
 
@@ -218,7 +218,7 @@ test("FR-34/BR-13/BR-14: suspend revokes sessions, hides listings and records a 
   await pool.query("UPDATE users SET account_status_id = $1 WHERE id = $2", [activeStatus[0].id, owner.id]);
   const freshLogin = await request(baseUrl, "/api/auth/login", {
     method: "POST",
-    body: { email: owner.email, password: "securePassword123" },
+    body: { email: owner.email, password: "SecurePassword123" },
   });
   assert.equal(freshLogin.status, 200);
   const ownerActions = await request(baseUrl, "/api/me/moderation-actions", {

@@ -9,15 +9,17 @@ import dotenv from "dotenv";
 
 const backendDir = fileURLToPath(new URL("../", import.meta.url));
 const rootEnvPath = fileURLToPath(new URL("../../.env", import.meta.url));
-dotenv.config({ path: rootEnvPath });
+process.env.NODE_ENV = "test";
+dotenv.config({ path: rootEnvPath, quiet: true });
 
-const testDbUrl =
+const testDbUser = process.env.TEST_DB_USER || "tester";
+const testDbPassword = process.env.TEST_DB_PASSWORD || "change_me_test_password";
+const testDbName = process.env.TEST_DB_NAME || "kwetu_solution_db_test";
+const testDbPort = process.env.TEST_DB_PORT || 5511;
+
+process.env.DATABASE_URL =
   process.env.TEST_DATABASE_URL ||
-  (process.env.TEST_DB_USER && process.env.TEST_DB_PASSWORD && process.env.TEST_DB_NAME
-    ? `postgresql://${encodeURIComponent(process.env.TEST_DB_USER)}:${encodeURIComponent(process.env.TEST_DB_PASSWORD)}@127.0.0.1:${process.env.TEST_DB_PORT || 5511}/${process.env.TEST_DB_NAME}`
-    : null);
-
-if (testDbUrl) process.env.DATABASE_URL = testDbUrl;
+  `postgresql://${encodeURIComponent(testDbUser)}:${encodeURIComponent(testDbPassword)}@127.0.0.1:${testDbPort}/${testDbName}`;
 
 const uploadsDir = await mkdtemp(path.join(tmpdir(), "kwetu-seed-test-"));
 process.env.UPLOADS_DIR = uploadsDir;

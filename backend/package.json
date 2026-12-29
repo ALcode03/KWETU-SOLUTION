@@ -1,13 +1,16 @@
 {
   "name": "backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Kwetu Solution REST API (Express 5, PostgreSQL)",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test --test-concurrency=1",
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "migrate": "node-pg-migrate up",
+    "migrate": "node scripts/migrate.js",
     "seed": "node scripts/seed.js"
   },
   "keywords": [],
