@@ -205,19 +205,42 @@ These behaviors were explicitly chosen and are protected — do not regress them
 
 ---
 
-## 6. Environment Variables & Dev Proxy (`vite.config.js`)
+## 6. Environment Variables & Proxy Configuration
 
-In production behind Nginx you normally need **no frontend environment variables** — `api.js` uses relative `/api` and `/uploads` URLs, and Nginx proxies to `http://backend:5000`.
+**Template file:** copy **[`frontend/.env.example`](.env.example)** to `frontend/.env` for local Vite dev/custom builds. All committed templates are whitelisted in `.gitignore` (`.env` itself is never committed). No API URL, domain, or database credential is hardcoded in application source.
 
-When running Vite directly on your host machine (`npm run dev` or `npm run preview`), `vite.config.js` reads `.env` from the **repository root** (via `fileURLToPath` so Windows paths work correctly) and sets up a dev proxy for `/api` and `/uploads`:
+There are **three distinct configuration layers** — keeping them separate is why the exact same Docker image runs both in local Docker Compose and on Render:
+
+### A. Browser API base URL — `src/api.js` (build-time, optional `VITE_API_URL`)
+
+| Variable | Default | When to set |
+|---|---|---|
+| `VITE_API_URL` | `""` (empty → relative `/api`) | **Leave empty in almost all cases** (Docker Compose and Render). Browser then calls `/api/...` on its own origin (satisfies CSP `connect-src 'self'` and avoids CORS preflights). If set, `src/api.js` normalizes it to end in `/api` (e.g. `https://api.example.com` → `https://api.example.com/api`). Can be passed as Docker `--build-arg VITE_API_URL=...` (baked into the JS bundle at build time — changing it later requires a rebuild). Never hardcode `localhost` here for production. |
+
+`api(path, options)` builds `${API_BASE}${path}` — there is no `http://localhost:5000` fallback in `src/api.js`.
+
+### B. Vite dev / preview server (`vite.config.js` — never shipped in the Docker runtime image)
+
+`vite.config.js` merges `loadEnv` from the **repository root** and **`frontend/`** (`frontend/.env` values take precedence over root `.env` for the same key):
 
 | Variable | Default | Effect (Vite dev/preview only) |
 |---|---|---|
-| `BACKEND_URL` | unset | Full target URL for proxying `/api` and `/uploads` (e.g. `http://127.0.0.1:5005` to target the Docker backend). Highest priority. |
-| `PORT` | `5000` | Fallback backend port when `BACKEND_URL` is unset: proxy target becomes `http://127.0.0.1:${PORT}`. **Note:** this is your host-run `npm run dev` port from root `.env` — if your Docker backend is published on `BACKEND_PORT=5005` while a host server occupies `5000`, set `BACKEND_URL=http://127.0.0.1:5005` in a local `.env` or shell env when using Vite dev. |
-| `VITE_PORT` | `5173` (`dev`), `4173` (`preview`) | Port for Vite's own dev/preview server (`host: true` so LAN phones can open `http://<LAN-IP>:5173`) |
+| `BACKEND_URL` | unset → `http://127.0.0.1:${PORT \|\| 5000}` | Server-side dev proxy target for `/api` and `/uploads` (e.g. `http://127.0.0.1:5005` to hit the Compose backend published on `BACKEND_PORT=5005`). Only used by Vite's Node dev/preview server, never bundled into browser JS. |
+| `PORT` | `5000` (fallback only) | Fallback backend port for the Vite dev proxy when `BACKEND_URL` is unset. |
+| `VITE_PORT` | `5173` | Port for Vite's dev server (`npm run dev`, `host: true` for LAN phones). |
+| `VITE_PREVIEW_PORT` | `4173` | Port for Vite's preview server (`npm run preview`). |
 
-Because Vite's dev server binds `host: true`, if you open the dev app on your phone via `http://<LAN-IP>:5173`, API requests still go to the same origin `:5173` and Vite proxies them server-side to `BACKEND_URL`/`PORT` — no CORS issues and no hardcoded IP inside the bundle.
+Because Vite's dev server binds `host: true`, if you open the dev app on your phone via `http://<LAN-IP>:5173`, API requests still go to the same origin `:5173` and Vite proxies them server-side to `BACKEND_URL` — no CORS issues and no hardcoded IP inside the bundle.
+
+### C. Production Nginx container — runtime env vars (read every time the container starts)
+
+Rendered from `nginx.conf` into `/etc/nginx/conf.d/default.conf` by `/docker-entrypoint.d/40-kwetu-proxy.sh` via `envsubst` **with an explicit 4-variable allowlist** (so Nginx's own `$uri`, `$remote_addr`, etc. are never touched):
+
+| Variable | Default (in Dockerfile / script) | Effect at container startup |
+|---|---|---|
+| `BACKEND_INTERNAL_URL` | `http://backend:5000` (Compose default; also overridable via `BACKEND_INTERNAL_URL` in root `.env` or Compose environment) | Backend origin that Nginx proxies `/api/` and `/uploads/` to. **On Render set this to `https://<your-backend-service>.onrender.com`** — takes effect on container restart in milliseconds, **no image rebuild**. Validated to start with `http://` or `https://` (container exits with a clear error otherwise). |
+| `PORT` | `80` in image (`PORT: 80` in Compose) | Port Nginx listens on (`listen ${PORT};`). **On Render do not set it** — Render injects `PORT` automatically and Nginx listens on it. Validated to be numeric. |
+| `NGINX_RESOLVER` / `BACKEND_PROXY_HOST` | Derived automatically inside `40-kwetu-proxy.sh` | `BACKEND_PROXY_HOST` = upstream hostname (used for upstream `Host` header, TLS SNI `proxy_ssl_name`, and `proxy_ssl_server_name on` so Render's `*.onrender.com` HTTPS router routes correctly). `NGINX_RESOLVER` = first `nameserver` from `/etc/resolv.conf` so upstream hostnames are resolved at request time (`resolver ... valid=15s ipv6=off;`) and container IP changes don't break proxying. |
 
 ---
 
@@ -275,27 +298,29 @@ npm run preview    # serves dist/ locally at http://localhost:4173 (with /api & 
 `frontend/Dockerfile` is a **two-stage build**:
 
 1. **Stage 1 (`node:22-alpine AS build`)**:
-   - Copies `package*.json` first and runs `npm ci` (deterministic install from lockfile; `frontend/.dockerignore` excludes local `node_modules` and `dist` so Windows `node_modules` never overwrite Linux ones inside the image).
-   - Copies source and runs `npm run build` → `/app/dist`.
+   - Copies `package*.json` first and runs `npm ci` (deterministic install from lockfile; `frontend/.dockerignore` excludes local `node_modules`, `dist`, `.env*` so Windows `node_modules` or local `.env` secrets never enter the image).
+   - Sets `ARG VITE_API_URL=""` + `ENV VITE_API_URL=$VITE_API_URL` (empty by default → relative `/api` in the bundle), copies source and runs `npm run build` → `/app/dist`.
 2. **Stage 2 (`nginx:stable-alpine`)**:
-   - Copies `nginx.conf` to `/etc/nginx/conf.d/default.conf`.
+   - Copies `nginx.conf` to **`/etc/nginx/kwetu.conf.template`** (intentionally **outside** `/etc/nginx/templates/` so the official `20-envsubst-on-templates.sh` cannot mangle it) and `docker-entrypoint.d/40-kwetu-proxy.sh` (executable) to **`/docker-entrypoint.d/40-kwetu-proxy.sh`**.
+   - At container start, the official Nginx entrypoint runs `40-kwetu-proxy.sh`, which validates `PORT` and `BACKEND_INTERNAL_URL`, derives `BACKEND_PROXY_HOST` and `NGINX_RESOLVER`, and writes `/etc/nginx/conf.d/default.conf`.
    - Copies only `/app/dist` to `/usr/share/nginx/html` (build tools, `node_modules`, and source code are not shipped in the final runtime image).
-   - Listens on container port `80` (Compose maps `${FRONTEND_PORT:-6080}:80`).
+   - `ENV PORT=80` and `ENV BACKEND_INTERNAL_URL=http://backend:5000` defaults; Compose maps `${FRONTEND_PORT:-6080}:80` and healthchecks via `wget`. The CI workflow publishes this image to **`ghcr.io/alcode03/kwetu-frontend`** on merge to `main` (tags `main`, `latest`, `sha-<short>`, plus semver tags and GitHub Releases on `v*` tags).
 
 Key `nginx.conf` behaviors:
 
 | Area | Setting & why |
 |---|---|
+| Listen port & upstream | `listen ${PORT};` (env-driven); `resolver ${NGINX_RESOLVER} valid=15s ipv6=off;` + variable `proxy_pass` for runtime upstream resolution |
 | Server identity | `server_tokens off;` (hides Nginx version), `client_max_body_size 32m;` (room for 6 photos even if uncompressed; Express enforces 5 MB per photo and client compresses first) |
 | Compression | `gzip on` for text/css/js/json/svg (≈3× smaller JS payload over mobile networks, NFR-02) |
 | SPA routing | `location / { try_files $uri $uri/ /index.html; }` — page refresh on `/listings/13` or `/inbox/4` works instead of Nginx 404 |
-| API proxy | `location /api/` → `proxy_pass http://backend:5000` (fixed container port `5000` — changing host `PORT` never breaks this!), `proxy_http_version 1.1`, `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto` headers, `proxy_connect_timeout 10s`, `proxy_read_timeout 60s` (large photo uploads on slow Goma connections have time to finish) |
-| Uploads proxy | `location /uploads/` → `proxy_pass http://backend:5000` with `Cache-Control: public, immutable` and 7-day expiry (upload filenames are immutable UUIDs) |
+| API proxy | `location /api/` → `proxy_pass $kwetu_backend;` (variable holding `${BACKEND_INTERNAL_URL}` with no URI suffix, so the original `/api/...` request URI is forwarded verbatim), `proxy_set_header Host "${BACKEND_PROXY_HOST}"`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto` headers, **`proxy_ssl_server_name on` + `proxy_ssl_name` for HTTPS upstreams (Render)**, `proxy_connect_timeout 10s`, `proxy_read_timeout 60s` |
+| Uploads proxy | `location /uploads/` → `proxy_pass $kwetu_uploads;` (`${BACKEND_INTERNAL_URL}` upstream, same headers + SNI) with `Cache-Control: public, immutable` and 7-day expiry (upload filenames are immutable UUIDs) |
 | Static caching | `/assets/` (Vite content-hashed filenames) cached `1y, public, immutable`; `/hero/` images cached 7 days and return real `404` if a file is missing (`try_files $uri =404`, never HTML); `/index.html` sent with `Cache-Control: no-cache` so new deployments take effect immediately |
 | SPA security headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, restrictive `Permissions-Policy`, and `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'` |
 | Header inheritance note | Nginx `add_header` directives do not merge from `server` into a `location` block that defines its own `add_header`. `location /api/` defines `add_header X-Content-Type-Options` intentionally so Express's single strict API CSP is returned without a duplicate SPA CSP header. |
 
-> **HTTPS note (NFR-04):** the included container Nginx listens on port `80` for local/Compose HTTP. For production internet deployment, put TLS termination in front of it (e.g. host Nginx/Caddy/Traefik with Let's Encrypt certificates, or a cloud load balancer) forwarding to this service, and update `CORS_ORIGIN` on the backend to your `https://` origin. Because the SPA uses relative URLs, **no frontend rebuild is needed when switching to HTTPS or a new domain.**
+> **HTTPS note (NFR-04):** locally and in Compose the container Nginx listens on `PORT` (80) for HTTP. **On Render, Render's load balancer terminates HTTPS automatically on your free `https://<service>.onrender.com` URL and redirects HTTP → HTTPS** — Nginx inside the container simply listens on Render's injected `PORT` and proxies to the backend's `https://...onrender.com` URL over TLS with SNI. On a VPS, put Caddy/host Nginx/Traefik in front for TLS. Because the SPA uses relative `/api` URLs and `BACKEND_INTERNAL_URL` is a runtime env var, **no frontend rebuild is needed when switching domains or moving from Compose to Render.**
 
 ---
 

@@ -19,6 +19,12 @@ run_as_node() {
   fi
 }
 
+echo "Validating environment configuration..."
+# Fail fast on invalid production config (missing DATABASE_URL / CORS_ORIGIN,
+# weak AUTH_API_JWT_SECRET_KEY, placeholder DB password) BEFORE touching the database.
+run_as_node node --input-type=module -e \
+  "import('file://' + process.cwd() + '/src/config/env.js').catch((err) => { console.error('Configuration error: ' + err.message); process.exit(1); });"
+
 echo "Running database migrations..."
 run_as_node node node_modules/node-pg-migrate/bin/node-pg-migrate.js up
 

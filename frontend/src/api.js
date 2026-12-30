@@ -9,6 +9,19 @@ export class ApiError extends Error {
   }
 }
 
+// API address resolution (no localhost hardcoding):
+// - Default: relative "/api" on the same origin (Nginx reverse proxy or Vite dev proxy).
+//   Works unchanged on localhost, LAN phones, Docker Compose, and Render HTTPS domains.
+// - Optional build-time override: VITE_API_URL (e.g. https://api.example.com or
+//   https://api.example.com/api) when the frontend is hosted without an /api proxy.
+function resolveApiBase() {
+  const raw = String(import.meta.env?.VITE_API_URL || "").trim().replace(/\/+$/, "");
+  if (!raw) return "/api";
+  return raw.endsWith("/api") ? raw : `${raw}/api`;
+}
+
+export const API_BASE = resolveApiBase();
+
 export async function api(path, { method = "GET", body, token, isForm = false } = {}) {
   const headers = {};
   if (token) headers.authorization = `Bearer ${token}`;
@@ -16,7 +29,7 @@ export async function api(path, { method = "GET", body, token, isForm = false } 
 
   let response;
   try {
-    response = await fetch(`/api${path}`, {
+    response = await fetch(`${API_BASE}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),

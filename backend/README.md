@@ -215,16 +215,20 @@ backend/
 
 ## 4. Environment Variables
 
-`src/config/env.js` loads `backend/.env` (if present), then root `.env` — without overwriting variables already set by the shell or Docker Compose. **Never commit a real `.env` file.**
+**Template file:** copy **[`backend/.env.example`](.env.example)** to `backend/.env` when running the backend directly on your machine (`npm run dev`, `npm start`, `npm run migrate`, `npm run seed`, `npm test`). Every variable below is listed and commented in that file.
+
+`src/config/env.js` loads `backend/.env` (if present), then root `.env` — **without overwriting variables already set by the shell, Docker Compose, or Render**. **Never commit a real `.env` file** (`.gitignore` ignores `.env` everywhere and explicitly un-ignores only `.env.example` templates).
 
 ### Core & Database
 
 | Variable | Default (dev) | Production requirement | Purpose |
 |---|---|---|---|
-| `NODE_ENV` | `development` | `production` (or `test` for tests) | Toggles strict security guards |
-| `PORT` | `5000` | `5000` | HTTP listen port **inside the container/process** (host port mapping is configured in Compose) |
-| `DATABASE_URL` | built from `DEV_DB_*` on `127.0.0.1` | **Required** | `postgresql://user:pass@host:5432/dbname` (Compose injects container URL automatically) |
-| `DEV_DB_USER` / `DEV_DB_PASSWORD` / `DEV_DB_NAME` | `developer` / `change_me_dev_password` / `kwetu_solution_db_dev` | Strong password | Used to build local dev `DATABASE_URL` and by Compose |
+| `NODE_ENV` | `development` | `production` (or `test` for tests) | Toggles strict fail-fast guards (DB URL, JWT secret, CORS, seed password, DB password) |
+| `PORT` | `5000` | Set by platform (`PORT` injected by Render; Compose pins `5000`) | HTTP listen port **inside the container/process** (host port mapping is configured in Compose via `BACKEND_PORT`) |
+| `DATABASE_URL` | built from `DEV_DB_*` on `127.0.0.1` | **Required in production** (no localhost fallback; `change_me...` passwords rejected). In Compose override the container URL with `DOCKER_DATABASE_URL` in root `.env`. | `postgresql://user:pass@host:5432/dbname` (on Render paste the **Internal Database URL**) |
+| `DOCKER_DATABASE_URL` | unset (Compose derives `postgresql://DEV_DB_USER:DEV_DB_PASSWORD@kwetu-solution-db-dev:5432/DEV_DB_NAME`) | Set when `NODE_ENV=production` in Compose | Optional explicit container `DATABASE_URL` used **only** by `docker-compose.yml` (not read by `env.js` on host) |
+| `DATABASE_SSL` | `false` | `false` for Render Internal DB URL / local Docker; `true` (or `no-verify`) for Render External URL | `false` = no TLS; `true`/`no-verify` = TLS without CA pinning (`rejectUnauthorized: false`); `require`/`verify` = TLS with CA verification (`rejectUnauthorized: true`). If unset, `sslmode=require`/`verify-*` in `DATABASE_URL` also enables TLS. |
+| `DEV_DB_USER` / `DEV_DB_PASSWORD` / `DEV_DB_NAME` | `developer` / `change_me_dev_password` / `kwetu_solution_db_dev` | Strong password (never `change_me...` in prod) | Used to build local dev `DATABASE_URL` and by Compose |
 | `DEV_DB_HOST` / `DEV_DB_PORT` | `127.0.0.1` / `5533` | n/a | Host-run dev connection host/port (`DEV_DB_PORT` is also Compose's published host port) |
 | `TEST_DATABASE_URL` | derived from `TEST_DB_*` | n/a | Explicit test DB URL (overrides `TEST_DB_*` for tests) |
 | `TEST_DB_USER` / `TEST_DB_PASSWORD` / `TEST_DB_NAME` / `TEST_DB_PORT` | `tester` / `change_me_test_password` / `kwetu_solution_db_test` / `5511` | n/a | Dedicated test DB settings |
@@ -238,9 +242,9 @@ backend/
 
 | Variable | Default | Description |
 |---|---|---|
-| `AUTH_API_JWT_SECRET_KEY` | Built-in dev-only secret outside production (warns if weak) | **Required in production.** Must be ≥32 random chars and not a `change_me`/`replace_with` placeholder (`isWeakSecret`). Generate: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
+| `AUTH_API_JWT_SECRET_KEY` | Built-in dev-only secret outside production (warns if weak) | **Required in production.** Must be ≥32 random chars and not a known dev/placeholder secret (`change_me`, `replace_with`, `kwetu-local-dev-only`, `not-for-production`, repeated characters — `isWeakSecret`). Generate: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
 | `AUTH_SESSION_TTL_SECONDS` | `604800` (7 days, max 30 days) | Lifetime of JWT **and** server-side session row |
-| `CORS_ORIGIN` | `http://localhost:6080,http://127.0.0.1:6080` | Comma-separated allowed browser origins. Outside production, localhost/LAN origins (for phone testing on Wi-Fi) are also permitted; **in production only this exact list is allowed**. |
+| `CORS_ORIGIN` | `http://localhost:6080,http://127.0.0.1:6080` **only outside production** | Comma-separated allowed browser origins. **In production `CORS_ORIGIN` is REQUIRED and the backend refuses to start if it is blank, or contains `*`.** Outside production, localhost/LAN origins (for phone testing on Wi-Fi) are also permitted; in production ONLY the exact listed origins are allowed (must be `https://` in production per `cors.js` / checklist). |
 | `TRUST_PROXY_HOPS` | `0` locally, `1` in Compose | Number of trusted reverse-proxy hops for Express `trust proxy`, so rate limiting and HSTS use the real client IP from `X-Forwarded-For` (set by our Nginx). |
 | `RATE_LIMIT_ENABLED` | `true` (`false` when `NODE_ENV=test` unless forced) | Master switch for in-memory rate limiters |
 | `API_RATE_LIMIT_WINDOW_MS` / `API_RATE_LIMIT_MAX` | `60000` / `600` | General `/api/*` limit per IP |
@@ -321,7 +325,7 @@ npm run dev              # node --watch src/server.js (auto-restart on file chan
 |---|---|---|
 | `npm start` | `node src/server.js` | Start production server (no watch) |
 | `npm run dev` | `node --watch src/server.js` | Start local dev server with auto-reload |
-| `npm test` | `node --test --test-concurrency=1` | Run all 39 tests sequentially against the test DB |
+| `npm test` | `node --test --test-concurrency=1` | Run all 45 tests sequentially against the test DB |
 | `npm run migrate` | `node scripts/migrate.js` | Apply pending SQL migrations against `config.databaseUrl` (`backend/.env` → root `.env` → `DEV_DB_*` defaults), forwarded to `node-pg-migrate`. Works on Windows PowerShell without manual `export`. Extra args forwarded (e.g. `npm run migrate -- up --dry-run`). |
 | `npm run seed` | `node scripts/seed.js` | Migrate (using resolved `config.databaseUrl`) then upsert the 7 sample apartments idempotently |
 
@@ -417,7 +421,7 @@ The backend was hardened and restructured against common web application vulnera
 
 | Threat | Mitigation implemented (and where) |
 |---|---|
-| **SQL injection** | Every query uses `pg` positional parameters (`$1, $2, ...`) in `src/repositories/*.js` and services — user strings are never concatenated into SQL. Dynamic status-table lookups in `referenceRepository.getStatusId` use a **frozen whitelist** of 4 known table names (`STATUS_TABLES`). Tested with SQLi payloads in `security.test.js`. |
+| **SQL injection** | **4 independent layers (full audit evidence in [§7.1](#71-sql-injection-audit-evidence) below):** (1) zero JS template interpolation in any repository SQL (`grep -rn '\${' src/repositories/` → 0 matches); dynamic status-table and status-column choices select complete pre-written SQL strings from frozen maps. (2) 100% `pg` positional parameters (`$1, $2, ...`) using PostgreSQL's extended query protocol (Parse/Bind). (3) Runtime query guard (`src/db/queryGuard.js`) wrapped around every pool and transaction `query()` in `src/db/pool.js` (blocks stacked `;` statements, placeholder/param arity mismatches, NUL bytes, config-object bypasses, and non-scalar object params). (4) Strict input validation/length caps/enum whitelists + `isSafeIdString` numeric range checks. Verified live against PostgreSQL in `test/sql-safety.test.js` and `test/security.test.js`. |
 | **Weak password storage / rainbow tables** | `src/utils/password.js` uses `crypto.scrypt` with random 16-byte per-user salt, parameters `N=32768, r=8, p=1` (`maxmem` 128 MB), stored self-describing as `scrypt$32768$8$1$<salt>$<hex>`. Verification uses `crypto.timingSafeEqual` and always runs against a dummy hash when an email is unknown (constant-time user-enumeration defense). Legacy 3-part hashes from earlier builds still verify so existing users are not locked out. |
 | **Brute force / credential stuffing / user enumeration** | Login returns the **same generic 401 message** whether the email exists or password is wrong (US02). Login limiter: 10 attempts per 15 min per IP+email; register limiter: 30 per 15 min per IP; global API limiter: 600/min per IP — all return `429` with `Retry-After`. `TRUST_PROXY_HOPS` configured so attackers cannot spoof `X-Forwarded-For` to bypass IP limits. |
 | **Session hijacking / non-revocable JWTs** | JWTs are signed with `HS256` algorithm pinned (`algorithms: ["HS256"]`, rejecting `alg: none` and RS256 confusion), plus fixed `issuer`, `audience`, and `exp` (`src/utils/jwt.js`). Every JWT carries `sid` bound to a `user_sessions` DB row: logout, suspension, or account revocation **invalidates the token immediately** (tested in `admin.test.js` and `auth.test.js`). Roles and account status are read fresh from the DB on every request, never trusted solely from token claims. |
@@ -435,7 +439,35 @@ The backend was hardened and restructured against common web application vulnera
 | **Container privilege escalation / persistence** | `backend/Dockerfile` + `docker-entrypoint.sh`: root is used **only** at startup to `chown` `/app/uploads` (fixing legacy root-owned volumes), then migrations and the HTTP server run as **`node` (uid 1000)** via `su-exec`. Compromise of the Node process cannot write application code under `/app/src` (owned by root/read-only to `node`) or bind privileged ports. All database ports published to the host are bound to **`127.0.0.1`** (not exposed to LAN/Wi-Fi). |
 | **HTTPS (NFR-04)** | HTTPS termination belongs at the production reverse proxy / load balancer (Let's Encrypt or platform TLS). App already supports `req.secure` via `trust proxy` and emits HSTS only on secure production requests. **Do not expose plain HTTP to the public internet in production.** |
 
-> **Operational note on rate limiting at scale:** the built-in limiter is an in-memory fixed-window store per Node process (zero external dependencies, deterministic tests). If you later run multiple backend replicas, put rate limiting at the load balancer/API gateway or swap `createRateLimiter` for a shared Redis-backed store so limits apply across all replicas.
+### 7.1 SQL Injection Audit Evidence
+
+Following teacher feedback, we audited **every SQL statement** in the codebase (`src/repositories/*.js`, `src/db/`, `migrations/`, `scripts/migrate.js`, `scripts/seed.js`). Per the teacher's explicit guidance (*"I am not asking you to completely refactor your backend architecture right now"*), we **did not** do a risky last-minute ORM rewrite to Sequelize/Prisma. Instead we made raw `pg` usage provably safe and added a runtime enforcement layer plus live injection tests:
+
+| File audited | How SQL is constructed | Dynamic identifiers? | Parameters |
+|---|---|---|---|
+| `src/repositories/referenceRepository.js` | Fixed SQL string literals only; `getStatusId` selects a complete SQL string from frozen `STATUS_QUERIES` map keyed by the 4 known status tables | **None interpolated** — unknown table keys rejected before querying | `$1` (`statusCode`) |
+| `src/repositories/listingRepository.js` | Fixed `SQL_*` string literals; optional filters use typed `NULL` parameter predicates (`($1::text IS NULL OR ...)`); `updateListingStatusColumn` selects complete pre-written SQL from frozen `STATUS_UPDATE_QUERIES` map | **None interpolated** — unknown column keys throw `Unsupported listing status column` | `$1, $2, ...` with explicit casts (`$n::int`, `$n::text`, etc.); IDs validated by `isSafeIdString` (`^\d{1,15}$`, ≤ 2147483647) so huge numbers never cause bigint-cast 500s |
+| `src/repositories/conversationRepository.js` | Fixed SQL string literals, including a separate literal `FOR UPDATE OF c` row-lock query (no string concatenation of `FOR UPDATE` clauses) | **None interpolated** | `$1, $2, ...` |
+| `src/repositories/moderationRepository.js` | Fixed SQL string literals; filter fields whitelisted via `ALLOWED_MODERATION_FILTERS` (`listingId`, `targetUserId`, `actionId`) mapped to static SQL clauses with typed `NULL` params | **None interpolated** — unknown filter keys rejected | `$1, $2, ...` |
+| `migrations/*.sql`, `scripts/migrate.js`, `scripts/seed.js` | Static `.sql` migration files; seed uses fixed SQL strings with `$1, $2, ...` inside `withTransaction` and `execFileSync` **without** `shell: true` | None from user input | `$1, $2, ...` |
+| `src/auth.js` / `src/db.js` | No SQL strings (re-export / token helpers only) | n/a | n/a |
+
+**How to verify this yourself (classroom demo commands, from repo root):**
+
+```bash
+# 1. Zero JavaScript template interpolation anywhere in repositories (prints nothing):
+grep -rn '\${' backend/src/repositories/
+
+# 2. Runtime guard + static source audit + live PostgreSQL SQLi attacks + prod env fail-fast tests:
+cd backend
+npm test
+```
+
+**What the runtime query guard (`src/db/queryGuard.js`) blocks even if a future developer writes a bad query:**
+- Non-string or `{ text, values }` config-object queries (forces explicit `pool.query(staticSql, paramsArray)`).
+- Stacked statements (`SELECT 1; DROP TABLE users` — semicolons outside quoted strings / dollar-quoted bodies / comments throw `SQL safety guard`).
+- Placeholder/parameter count mismatch (`max($n) !== params.length`, e.g. `SELECT $2` with 1 parameter).
+- NUL bytes (`\0`) and non-scalar object parameters (plain objects with custom `toString` coercion cannot smuggle SQL).
 
 ---
 
@@ -499,20 +531,22 @@ npm audit
 | `seed.test.js` | Seed loads all 7 apartments with photos and fixed property types, second run updates 0-created/7-updated with no duplicates, serves JPEG with `image/jpeg` and `nosniff` |
 | `password.test.js` (unit) | scrypt uniqueness & params, legacy hash verification, tamper rejection, constant-time dummy verify, policy checks, JWT `HS256`/`iss`/`aud` enforcement, magic-byte detection, logger redaction |
 | `security.test.js` | Rate limiter 429 + `Retry-After` + `RateLimit-Remaining`, login brute-force lockout per IP+email (neighbor account not locked out), SQL injection probes in filters, role enforcement & forged `alg:none` token rejection |
+| `sql-safety.test.js` | Query-guard unit tests (arity, stacked `;`, NUL, object params, `withTransaction` guard), static zero-template-interpolation repository audit, live SQLi attacks on filters/auth/path IDs/`Robert'); DROP TABLE users; --` display names against PostgreSQL, frozen-map whitelist rejection, production env fail-fast tests (missing `DATABASE_URL`, missing/`*` `CORS_ORIGIN`, weak/placeholder JWT secret, `change_me` DB password) in isolated child processes |
 
-Current status: **39 tests passing, 0 failures, `npm audit` 0 vulnerabilities.**
+Current status: **45 tests passing, 0 failures, `npm audit` 0 vulnerabilities.**
 
 ---
 
 ## 11. Production Deployment Checklist (Backend)
 
-1. **HTTPS everywhere (NFR-04):** terminate TLS at Nginx / load balancer / cloud platform with a valid certificate and redirect HTTP → HTTPS. Keep `TRUST_PROXY_HOPS` equal to the number of trusted proxies in front of Node (`1` for a single Nginx container).
-2. **Strong secrets:** generate a fresh `AUTH_API_JWT_SECRET_KEY` (`node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`), a strong `DATABASE_URL` password, and `SEED_OWNER_PASSWORD` if seeding. Never use `.env.example` defaults.
-3. **Environment mode:** set `NODE_ENV=production`, `CORS_ORIGIN=https://your-real-domain` (exact origin, no `*`), and `RUN_SEED=false` (unless demo data is explicitly wanted with a custom password).
-4. **Database exposure:** keep PostgreSQL on a private network with **no public port published**. Use a managed PostgreSQL service with TLS and backups for production. Ensure automated DB backups (`pg_dump`) and volume snapshots.
-5. **Uploads persistence & size:** mount persistent storage at `/app/uploads` (`kwetu_uploads` volume or cloud volume) and keep reverse-proxy `client_max_body_size` above `MAX_PHOTO_BYTES` per photo.
-6. **Migrations & health:** entrypoint runs migrations automatically before starting; `/api/health` is used by the container healthcheck. Run `npm test` against a disposable test database before deploying.
-7. **Logs:** JSON logs go to stdout/stderr (12-factor style) — collect them with Docker/logging driver and search by `requestId`.
+Full Render step-by-step (workspace `PrimeTek`, project `KWETU Solutions`, free PostgreSQL + GHCR images) is in root **[`README.md` §10.2](../README.md#102-render-setup-workspace-primetek-project-kwetu-solutions)**.
+
+1. **HTTPS everywhere (NFR-04):** Render provides automatic HTTPS + HTTP→HTTPS redirect on `*.onrender.com` web service URLs. Set `TRUST_PROXY_HOPS` to match the proxy chain in front of Node: `2` when browser traffic traverses Render's load balancer **and** the frontend Nginx proxy, `1` when calling the backend directly via Render's load balancer only.
+2. **Strong secrets & fail-fast env guards:** `backend/docker-entrypoint.sh` runs migrations then starts the server; `env.js` **refuses to boot in production** unless `DATABASE_URL` (with non-`change_me` password), strong `AUTH_API_JWT_SECRET_KEY` (≥32 random chars, no dev placeholders), and non-empty, non-`*` `CORS_ORIGIN` are all set. Generate JWT secret: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`.
+3. **Database connection & SSL:** on Render use the **Internal Database URL** with `DATABASE_SSL=false` (private network). Only set `DATABASE_SSL=true` (encrypted TLS without CA pinning) or `DATABASE_SSL=require` (CA-verified TLS) when connecting via the **External Database URL** from outside Render.
+4. **Database exposure:** never publish PostgreSQL on `0.0.0.0` (local Compose binds DB ports to `127.0.0.1`). Configure automated DB backups and export data before Render Free PostgreSQL's 30-day expiry.
+5. **Uploads persistence & size:** on VPS/Docker mount a persistent volume at `/app/uploads` and keep reverse-proxy `client_max_body_size` above `MAX_PHOTO_BYTES` per photo. On Render's **Free** web plan the filesystem is ephemeral (uploads reset on redeploy/recreation — see root README §10.2 note; attach a paid persistent disk or object storage for permanent production photo retention).
+6. **Health & tests:** healthcheck hits `/api/health`; DB readiness is exposed at `/api/health/db`. CI (`.github/workflows/docker-publish.yml`) builds and verifies the full Compose stack before publishing `ghcr.io/<owner>/kwetu-backend` to GHCR. Run `npm test` (45 tests) and `npm audit` before deploying. `docker-entrypoint.sh` validates `env.js` **before** running migrations, so invalid production env exits immediately with a clear `Configuration error: ...` message without connecting to or modifying your database.
 
 ---
 

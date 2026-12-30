@@ -43,6 +43,7 @@ function buildPostgresUrl({ user, password, host, port, database }) {
 export function isWeakSecret(value) {
   if (typeof value !== "string" || value.length < 32) return true;
   if (/^(replace_with|change_me|changeme|your[_-]?(secret|jwt))/i.test(value)) return true;
+  if (/kwetu-local-dev-only|not-for-production/i.test(value)) return true;
   if (/^(.)\1+$/.test(value)) return true;
   return false;
 }
@@ -59,7 +60,7 @@ if (!databaseUrl) {
   if (isProduction) {
     throw new Error(
       "Missing required environment variable: DATABASE_URL. " +
-        "Set DATABASE_URL in the environment before starting in production.",
+        "Pass it explicitly in production (e.g. docker run --env-file .env ..., Compose environment, or Render environment).",
     );
   }
   if (isTest) {
@@ -96,6 +97,12 @@ if (!["postgres:", "postgresql:"].includes(parsedDatabaseUrl.protocol)) {
   throw new Error("DATABASE_URL must use the postgres:// or postgresql:// scheme.");
 }
 
+if (isProduction && /^change_me/i.test(decodeURIComponent(parsedDatabaseUrl.password || ""))) {
+  throw new Error(
+    "DATABASE_URL in production must not use a default 'change_me...' placeholder password.",
+  );
+}
+
 const databaseName = decodeURIComponent(parsedDatabaseUrl.pathname.replace(/^\//, ""));
 if (isTest && !databaseName.toLowerCase().includes("test")) {
   throw new Error(
@@ -129,7 +136,39 @@ const corsOrigins = (process.env.CORS_ORIGIN || "")
   .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-const defaultCorsOrigins = ["http://localhost:6080", "http://127.0.0.1:6080"];
+if (corsOrigins.includes("*")) {
+  throw new Error("CORS_ORIGIN must not contain '*'. List exact frontend origins instead.");
+}
+
+// Only non-production environments fall back to local dev origins. In production,
+// CORS_ORIGIN is REQUIRED (no localhost fallback that could mask misconfiguration).
+if (isProduction && corsOrigins.length === 0) {
+  throw new Error(
+    "Missing required environment variable: CORS_ORIGIN in production. " +
+      "Set it to a comma-separated list of exact HTTPS frontend origins (no wildcard '*').",
+  );
+}
+
+const defaultCorsOrigins = !isProduction
+  ? ["http://localhost:6080", "http://127.0.0.1:6080"]
+  : [];
+
+// SSL for managed PostgreSQL (e.g. Render External Database URL from outside Render):
+//   DATABASE_SSL=false    -> plain TCP (default; use for local Docker Postgres AND Render Internal URL)
+//   DATABASE_SSL=require  -> TLS with certificate verification (if CA is trusted by the container)
+//   DATABASE_SSL=true     -> TLS encrypted (rejectUnauthorized: false, for managed cloud certs)
+// Also honored automatically when DATABASE_URL explicitly carries ?sslmode=require (unless DATABASE_SSL=false).
+const sslModeRaw = String(process.env.DATABASE_SSL || "").trim().toLowerCase();
+const urlRequestsSsl =
+  parsedDatabaseUrl.searchParams.get("sslmode") === "require" ||
+  parsedDatabaseUrl.searchParams.get("sslmode") === "verify-full" ||
+  parsedDatabaseUrl.searchParams.get("sslmode") === "verify-ca";
+let dbSsl = false;
+if (sslModeRaw === "require" || sslModeRaw === "verify") {
+  dbSsl = true;
+} else if (sslModeRaw === "true" || sslModeRaw === "no-verify" || (sslModeRaw === "" && urlRequestsSsl)) {
+  dbSsl = { rejectUnauthorized: false };
+}
 
 export const config = {
   env,
@@ -164,5 +203,6 @@ export const config = {
     max: readInt("DB_POOL_MAX", 10),
     idleTimeoutMillis: readInt("DB_IDLE_TIMEOUT_MS", 30000),
     connectionTimeoutMillis: readInt("DB_CONNECTION_TIMEOUT_MS", 5000),
+    ssl: dbSsl,
   },
 };

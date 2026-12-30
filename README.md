@@ -113,15 +113,16 @@ To clean up a service started with a profile, pass the same `--profile` flag to 
 
 Two port types are deliberately **decoupled**:
 
-1. **Container-internal ports are fixed**:
-   - PostgreSQL inside every DB container always listens on **`5432`** (healthchecks and container `DATABASE_URL` always target port `5432` on the service DNS name, e.g. `kwetu-solution-db-dev:5432`).
-   - Backend inside its container always listens on **`5000`** (`PORT: 5000` inside Compose), and Nginx always proxies to **`http://backend:5000`**.
+1. **Container-internal ports and upstream addresses come from env, not code hardcoding**:
+   - PostgreSQL inside every DB container listens on **`5432`** (Compose sets container-internal `DATABASE_URL` to `kwetu-solution-db-dev:5432`).
+   - Backend inside Compose listens on **`5000`** (`PORT: 5000` set in Compose for that container; standalone backend defaults to `PORT=5000` from env and on Render listens on Render's injected `PORT`).
+   - Frontend Nginx listens on **`${PORT}`** (Compose pins container `PORT=80`) and proxies `/api/` and `/uploads/` to **`BACKEND_INTERNAL_URL`** (Compose default `http://backend:5000`; Render sets `BACKEND_INTERNAL_URL=https://<backend-service>.onrender.com`). The browser always calls **relative `/api/...`** on its own origin (or `${VITE_API_URL}/api/...` only if `VITE_API_URL` build arg is explicitly set), so ports and domains never break the proxy.
 2. **Host ports (what you open in your browser or map to your laptop) are configurable** via `.env` or shell environment variables:
    - `FRONTEND_PORT` (default `6080`) → host port for the web app (`http://localhost:${FRONTEND_PORT}`).
    - `BACKEND_PORT` (falls back to `PORT`, default `5000`) → host port published for the backend API container.
    - `DEV_DB_PORT` (`5533`), `TEST_DB_PORT` (`5511`), `PROD_DB_PORT` (`5522`), `PGADMIN_PORT` (`5050`) → host ports on **`127.0.0.1` only**.
 
-So even if host port `5000` or `6080` or `5533` is already taken on a teammate's computer, setting `BACKEND_PORT=5005 FRONTEND_PORT=7080 DEV_DB_PORT=5543 docker compose up -d` works cleanly — **Nginx and container-to-database connections keep working** because internal ports never change.
+So even if host port `5000` or `6080` or `5533` is already taken on a teammate's computer, setting `BACKEND_PORT=5005 FRONTEND_PORT=7080 DEV_DB_PORT=5543 docker compose up -d` works cleanly — **Nginx and container-to-database connections keep working** because container-internal ports and `BACKEND_INTERNAL_URL` stay fixed inside the Docker network.
 
 > **Note on `env_file`:** the backend service intentionally does **not** load the entire root `.env` into its container environment. Compose injects an explicit allowlist of variables and constructs a container-correct `DATABASE_URL` pointing to `kwetu-solution-db-dev:5432` (not `127.0.0.1`, which inside a container means the container itself). It also never leaks unrelated secrets such as `PGADMIN_PASSWORD` or `PROD_DB_PASSWORD` into the API container.
 
@@ -148,7 +149,17 @@ Copy `.env.example` to `.env` **only** if you want to customize ports, credentia
 cp .env.example .env
 ```
 
-`.env` is gitignored (`.env.*` ignored except `.env.example` — **never commit real secrets**). For direct host execution (`npm run dev`, `npm test`), `backend/src/config/env.js` loads `backend/.env` first and then the root `.env` (never overriding variables already set in your shell or by Compose).
+`.env` is gitignored everywhere (`.env.*` ignored **except** `.env.example`, `backend/.env.example`, and `frontend/.env.example` — all three templates are committed and verified via `git check-ignore`). **Never commit real secrets.**
+
+Three environment templates exist, one per scope — copy whichever one(s) match how you run the app:
+
+| Template | Copy to | Used when | Contents |
+|---|---|---|---|
+| `.env.example` (repo root) | `.env` (repo root) | `docker compose ...` or host-run backend | Host port mappings (`FRONTEND_PORT`, `BACKEND_PORT`, `DEV_DB_PORT`, `TEST_DB_PORT`, `PGADMIN_PORT`), local DB users/passwords, `DOCKER_DATABASE_URL` override, `CORS_ORIGIN`, `BACKEND_INTERNAL_URL`, `VITE_API_URL` |
+| `backend/.env.example` | `backend/.env` | Running backend directly (`npm run dev`, `npm start`, `npm run migrate`, `npm run seed`) | `PORT`, `DATABASE_URL`, `DEV_DB_*` / `TEST_DB_*`, `DATABASE_SSL`, `AUTH_API_JWT_SECRET_KEY`, `AUTH_SESSION_TTL_SECONDS`, `CORS_ORIGIN`, `TRUST_PROXY_HOPS`, pool limits, upload limits, rate limits, `RUN_SEED` / `SEED_*` |
+| `frontend/.env.example` | `frontend/.env` | Running Vite dev/preview (`npm run dev`) or custom builds | `VITE_API_URL` (empty default = same-origin `/api`), `BACKEND_URL` (Vite dev proxy target), `PORT` fallback, `VITE_PORT`, `VITE_PREVIEW_PORT`, plus documentation of runtime Nginx vars (`BACKEND_INTERNAL_URL`, container `PORT`) |
+
+For direct host execution (`npm run dev`, `npm test`), `backend/src/config/env.js` loads `backend/.env` first and then root `.env` — **shell / Docker Compose / Render environment variables always take highest priority** and are never overwritten by `.env` files. `frontend/vite.config.js` loads both root `.env` and `frontend/.env` (`frontend/.env` wins for Vite settings).
 
 Full variable tables with defaults and production requirements are documented in:
 - **[`backend/README.md` §4](backend/README.md#4-environment-variables)**
@@ -209,7 +220,7 @@ If your host port `5000` is already occupied by a Docker backend (`BACKEND_PORT=
 
 ## 6. Testing, Builds, and Dependency Audits
 
-### Backend automated tests (39 tests)
+### Backend automated tests (45 tests)
 
 Tests use Node's built-in `node:test` runner against real HTTP servers on ephemeral ports and a real PostgreSQL test database. They **never** touch the dev database: `test-utils/helpers.js` forces `NODE_ENV=test`, points `DATABASE_URL` at the test database (`TEST_DATABASE_URL` or `TEST_DB_*` from `.env`, or fresh-clone defaults `tester:change_me_test_password` at `127.0.0.1:5511/kwetu_solution_db_test`), and `env.js` refuses any test database whose name lacks `"test"`.
 
@@ -249,7 +260,7 @@ Key protections now in place:
 
 - **Passwords & sessions (NFR-04):** `crypto.scrypt` (`N=32768, r=8, p=1`, random 16-byte salt) with `timingSafeEqual` comparison and constant-time dummy verification on unknown emails. Registration requires **8–128 characters and at least one capital `A–Z`** (matching live frontend checklist + Show/Hide toggle + Caps Lock hint); existing legacy lowercase hashes still log in. Sessions have expiry and a server-side `user_sessions` record checked **on every request** — logout and account suspension revoke access immediately.
 - **JWT hardening:** algorithm pinned to `HS256` only (blocks `alg: none` / algorithm confusion), fixed `issuer` and `audience`, expiry, session ID binding. Production refuses to boot with missing/weak/placeholder `AUTH_API_JWT_SECRET_KEY` (`isWeakSecret`).
-- **SQL injection prevention:** 100% parameterized queries (`$1, $2, ...`); dynamic status-table lookups restricted to a frozen 4-table whitelist. Verified with SQLi test payloads.
+- **SQL injection prevention (layered, 4 defenses):** (1) **Zero SQL string interpolation** — `grep -rn '\${' backend/src/repositories/` returns **0 matches**; every repository SQL statement is a fixed static string literal, and even status-table and status-column choices select complete pre-written SQL strings from frozen whitelist maps (no dynamic table/column identifiers interpolated at all). (2) **100% `pg` positional parameters (`$1, $2, ...`)** using PostgreSQL's extended query protocol (Parse/Bind) — input is sent strictly as data, never parsed as SQL syntax. (3) **Runtime SQL guard (`src/db/queryGuard.js`) enforced inside `src/db/pool.js`** for every direct pool query, `query()` call, and `withTransaction` client: rejects non-string queries, stacked statements (`;` outside literals/comments), placeholder/parameter count mismatches, NUL bytes, and non-scalar parameter objects before anything reaches PostgreSQL. (4) **Input validation + whitelist enums** (`availability`, `offer`, positive integer IDs, 100-char neighborhood/filter caps) and **regression tests** (`backend/test/sql-safety.test.js` + `security.test.js`) running real SQLi payloads against PostgreSQL. See the full SQL audit table in [`backend/README.md` §7.1](backend/README.md#71-sql-injection-audit-evidence).
 - **Authorization & IDOR protection (NFR-05):** server-side `requireRole` + per-resource ownership/participant checks on every protected route; non-participants receive `404` (no ID enumeration); no public admin registration.
 - **Upload security (NFR-07):** Multer 5 MB per-file and 6-photo limits, magic-byte verification (JPEG/PNG/WebP only — client MIME/extension ignored), random UUID filenames written with exclusive `wx` flag, non-UUID/seed files never deleted by cleanup, seed path-traversal guards, and hardened `/uploads` headers (`nosniff`, sandbox CSP, `Cross-Origin-Resource-Policy`).
 - **XSS / CSRF / clickjacking / headers:** React auto-escaping (no `dangerouslySetInnerHTML`), Bearer-token auth (no ambient cookie CSRF), strict CORS allowlist (never reflects arbitrary origins; production only uses `CORS_ORIGIN`), `X-Frame-Options: DENY` + CSP `frame-ancestors 'none'`, `nosniff`, `Permissions-Policy`, `Referrer-Policy`, HSTS on HTTPS production requests, `x-powered-by` and Nginx `server_tokens` hidden, strict SPA `script-src 'self'` CSP in Nginx.
@@ -313,7 +324,7 @@ Status is stated honestly against `Docs/Project Definition.pdf` (v1.1) section 4
 
 - **Met / implemented:** NFR-01 (mobile-first, verified at 360 px and down to 320 px), NFR-02 (browser photo compression + `loading="lazy"` images + gzip/caching), NFR-03 (error banners with Retry, no blank screens, form data preserved), NFR-05 (server-side role/ownership checks everywhere), NFR-07 (client & server validation, magic-byte upload limits, escaped text & strict CSP), NFR-08 (DB integrity constraints for statuses & conversation uniqueness), NFR-09 (failed messages shown with Retry send + `clientMessageId` idempotency), NFR-10 (layered maintainable backend, single `ListingCard` component, Git history), NFR-11 (modern Chrome/Edge/Firefox/Safari), NFR-13 (labels, alt text, keyboard-accessible Show/Hide & menu controls, ARIA states).
 - **Partial / requires deployment or follow-up:**
-  - **NFR-04 (HTTPS):** salted hashes + expiring sessions are implemented and HSTS is emitted on secure production requests, **but HTTPS certificates/TLS termination must be configured at the production reverse proxy or hosting platform**. HTTP on `localhost` is for development only.
+  - **NFR-04 (HTTPS):** salted hashes + expiring sessions are implemented, HSTS is emitted on secure production requests, and our Nginx proxies to HTTPS backends with SNI. **On Render (`*.onrender.com` URLs, see §10.2), Render's load balancer provides automatic HTTPS and HTTP→HTTPS redirect out of the box.** HTTP on `localhost` is for local development only.
   - **NFR-06 (privacy / account deletion):** minimal data collected and **no public contact/phone details** (A-11/BR-12) — however **self-service account deletion is not yet implemented**. Implement `DELETE /api/me` (anonymization or deletion of personal data preserving moderation audit integrity) before a public production launch.
   - **NFR-12 (localization readiness):** MVP UI is English (D-02); text is currently inline in JSX components rather than extracted into one shared translation dictionary. Centralizing strings is recommended before adding French in Phase 2.
 
@@ -325,24 +336,120 @@ Status is stated honestly against `Docs/Project Definition.pdf` (v1.1) section 4
 
 ---
 
-## 10. Deployment Preparation (Before Going Live)
+## 10. Deployment: GitHub Actions → GHCR Images → Render
 
-Deployment is intentionally done **after** completing these checks and choosing a hosting target:
+### 10.1 Automated Docker builds & publishing to GHCR (`.github/workflows/docker-publish.yml`)
 
-1. **Choose hosting topology:**
-   - **Single VPS with Docker Compose + Caddy or Nginx TLS proxy** (simplest for this stack): run `frontend` and `backend` with persistent volumes `pg_data` (or external DB) and `kwetu_uploads`, and put a TLS-terminating reverse proxy with Let's Encrypt in front of `frontend`. Alternatively replace the frontend `server` block with port `443` and certificates mounted read-only.
-   - **Cloud platform / PaaS + managed PostgreSQL:** build `backend/Dockerfile` as the API service (set `UPLOADS_DIR` to a persistent mounted disk/volume, `PORT` respected — note `backend/Dockerfile` listens on `PORT` env which Compose pins to `5000`), serve the frontend on any static host behind the same domain (or keep Nginx proxying `/api` and `/uploads`), and point `DATABASE_URL` at the managed PostgreSQL with TLS.
-2. **Enforce HTTPS everywhere (NFR-04):** obtain a valid TLS certificate, redirect HTTP → HTTPS, set `TRUST_PROXY_HOPS` to match your proxy chain (`1` for one Nginx/Caddy proxy in front of Node).
-3. **Generate and set production secrets** (via environment/secret manager — **not** committed `.env` files):
-   - `NODE_ENV=production`
-   - `AUTH_API_JWT_SECRET_KEY` = 48 random bytes hex (strong, unique — app refuses weak ones)
-   - `DATABASE_URL` with strong password to your production DB
-   - `CORS_ORIGIN=https://yourdomain.org` (exact origin only)
-   - `RUN_SEED=false` (unless intentionally loading demo apartments with a strong custom `SEED_OWNER_PASSWORD` and `SEED_OWNER_EMAIL` — never the default password)
-   - Remove unused placeholder variables (`API_KEY`, `MESSAGE_ENCRYPTION_KEY`) from any deployment secrets list — the current application code does not read them (message confidentiality in MVP relies on access control, not end-to-end encryption).
-4. **Database safety & backups:** never expose Postgres publicly on `0.0.0.0`; restrict DB port to private networking/loopback; configure automated backups (`pg_dump` or managed snapshots) and test restoring once. Remember `docker compose down` without `-v` keeps volumes safe; never run `down -v` in production.
-5. **Persistent uploads:** ensure `/app/uploads` is a persistent volume/disk (`kwetu_uploads`) so user photos survive container redeployments; keep proxy `client_max_body_size` ≥ per-photo limit (currently `32m` in Nginx vs 5 MB per photo).
-6. **Close launch-blocking gaps:** review NFR-06 account deletion and complete the **ACT-002 validation interviews** (below) before public launch.
+Workflow name: **`Docker Build, Verify & Publish to GHCR`**.
+
+| Trigger | What runs |
+|---|---|
+| Pull request targeting `main` | **`verify-compose`** only — builds both production Docker images via `docker compose up -d --build`, boots PostgreSQL 16 + backend + Nginx frontend on a clean GitHub runner **with no `.env`**, verifies env vars/non-root user/DB connectivity/Nginx `/api` proxy/seed/register/login/multipart photo upload & photo retrieval, then tears down. **Nothing is pushed to GHCR from PRs.** |
+| Push or merge to `main` | `verify-compose` **must pass first**, then **`publish-backend`** and **`publish-frontend`** build (`linux/amd64`, matching Render) and push images to GHCR tagged `main`, `latest`, and immutable `sha-<short-sha>`. |
+| Push tag `v*` (e.g. `git tag v1.0.0 && git push origin v1.0.0`) | Runs verification + image publishing with **semantic version tags** (`1.0.0`, `1.0`, `latest`), and `create-release` creates a **GitHub Release** listing both image coordinates, digests, and pull commands. |
+| Manual run (**Actions → workflow → Run workflow**) | Runs verification and publishes images (plus release if triggered on a tag). |
+
+Published package names (owner lowercased automatically for GHCR):
+- `ghcr.io/alcode03/kwetu-backend`
+- `ghcr.io/alcode03/kwetu-frontend`
+
+**No extra secrets are needed in GitHub Settings:** workflows authenticate to GHCR with GitHub's built-in `secrets.GITHUB_TOKEN` (`permissions: packages: write` on publish jobs only).
+
+> **Important — GHCR package visibility for Render (do this once after the first successful publish):**
+> New GHCR packages default to **private**. To deploy them on Render without uploading registry credentials, open each package page (`https://github.com/ALcode03?tab=packages` → `kwetu-backend` / `kwetu-frontend`) → **Package settings → Danger Zone → Change package visibility → Public** (and in package settings connect the repository **`ALcode03/KWETU-SOLUTION`** so packages also show in the repo sidebar). If you prefer to keep packages private, add a registry credential in Render (**Account Settings → Registry Credentials** → GitHub username + a `read:packages` PAT) — never put a PAT in `.env` or git.
+
+### 10.2 Render setup (workspace `PrimeTek`, project `KWETU Solutions`)
+
+All Render URLs use Render's free **HTTPS `*.onrender.com` subdomains** with automatic TLS certificates — this satisfies **NFR-04 (HTTPS in transit)** with **no custom domain needed** (HTTP → HTTPS redirect is handled by Render's load balancer; HSTS is emitted on secure production requests). Use the same Render region (e.g. Oregon or Frankfurt) for all 3 resources so backend ↔ database traffic stays on Render's low-latency private network.
+
+#### Step A — Create workspace, project, and PostgreSQL
+1. Go to [render.com](https://render.com) and sign in (GitHub OAuth recommended — allows direct GitHub integration later).
+2. Create workspace **`PrimeTek`** (top-left workspace switcher → **+ New Workspace** / workspace settings name).
+3. Create project **`KWETU Solutions`** inside workspace `PrimeTek` (select workspace `PrimeTek` → **Projects** → **+ New Project**).
+4. Inside project `KWETU Solutions`: **+ New → PostgreSQL**:
+   - Name: e.g. `kwetu-postgres`
+   - Database name: `kwetu_solution` (or default), User: auto-generated (note it)
+   - Instance type: **Free**
+   - Region: **same region** you will use for both web services
+5. On the database's **Info** page, securely save (in a local password manager — **never** commit or paste in chat):
+   - **Internal Database URL** (`postgresql://...:5432/...`) — **use this one for `DATABASE_URL` on Render** (private network, no SSL cert issues)
+   - External Database URL, hostname, port, database, username, password (needed only if connecting from outside Render; requires `DATABASE_SSL=true` or `sslmode=require`).
+
+> **Render Free database expiry note (important to know):** Render's Free PostgreSQL plan expires after **30 days** (and free web services spin down after 15 minutes of inactivity on the free web tier, cold-starting on the next request — normal for a classroom demo). Download/backup or upgrade before 30 days if you need persistence beyond the demo month.
+
+#### Step B — Deploy Backend web service
+In project `KWETU Solutions` → **+ New → Web Service**:
+- Choose **Existing Image** (pulls prebuilt GHCR image — fastest and guarantees Render runs the exact image CI tested). Enter:
+  - `ghcr.io/alcode03/kwetu-backend:latest` (or pin an immutable tag like `ghcr.io/alcode03/kwetu-backend:sha-<short-sha>`)
+  - *(Alternative: "Build and deploy from a Git repository" → select `ALcode03/KWETU-SOLUTION`, Root Directory `backend` — Render builds `backend/Dockerfile` itself. Both work.)*
+- Name: e.g. `kwetu-backend` → note its URL `https://kwetu-backend-xxxx.onrender.com`. Instance type: **Free**. Region: same as PostgreSQL.
+- **Health Check Path:** `/api/health`
+- **Environment variables** (set in Render dashboard Environment tab — do **not** commit them):
+
+  | Key | Value |
+  |---|---|
+  | `NODE_ENV` | `production` |
+  | `DATABASE_URL` | *(paste **Internal Database URL** from Step A)* |
+  | `DATABASE_SSL` | `false` *(for Internal URL; use `true` only if using External URL)* |
+  | `AUTH_API_JWT_SECRET_KEY` | *(generate 48 random bytes hex — must be ≥32 chars, non-placeholder)* |
+  | `CORS_ORIGIN` | `https://<your-frontend-service>.onrender.com` *(exact frontend HTTPS origin — required, no `*`)* |
+  | `UPLOADS_DIR` | `/app/uploads` |
+  | `RUN_SEED` | `false` *(set `true` temporarily only if demo apartments are wanted, with a strong custom `SEED_OWNER_PASSWORD`)* |
+  | `TRUST_PROXY_HOPS` | `2` *(Render load balancer + frontend Nginx proxy when accessed via frontend; use `1` if accessed directly)* |
+
+  Do **not** set `PORT` manually on Render — Render injects `PORT` automatically and the backend (`src/config/env.js` → `src/server.js`) listens on `process.env.PORT`.
+
+  **Migrations on Render:** `backend/docker-entrypoint.sh` runs `node-pg-migrate up` automatically at every container start before launching `node src/server.js` as unprivileged `node`. On a fresh Render database this creates all tables and seed lookup rows automatically.
+
+#### Step C — Deploy Frontend web service (same GHCR image, Nginx runtime proxy to backend)
+In project `KWETU Solutions` → **+ New → Web Service → Existing Image**:
+- Image: `ghcr.io/alcode03/kwetu-frontend:latest` (or pinned `sha-<short-sha>` tag)
+- Name: e.g. `kwetu-frontend` → URL `https://kwetu-frontend-xxxx.onrender.com`. Instance type: **Free**.
+- **Health Check Path:** `/`
+- **Environment variables:**
+
+  | Key | Value |
+  |---|---|
+  | `BACKEND_INTERNAL_URL` | `https://kwetu-backend-xxxx.onrender.com` *(the exact backend Render URL from Step B — runtime setting, **no rebuild needed**)* |
+  | `NODE_ENV` | `production` *(optional on Nginx static serving, harmless)* |
+
+  Do **not** set `PORT` — Render injects `PORT` and our Nginx startup script (`40-kwetu-proxy.sh`) sets `listen ${PORT};` automatically.
+
+  **Why this works cleanly without CORS or CSP changes:**
+  - Browser requests go only to `https://kwetu-frontend-xxxx.onrender.com` (`/api/...`, `/uploads/...`, static files) → CSP `connect-src 'self'` stays valid, **zero cross-origin browser calls**.
+  - Frontend container Nginx proxies `/api/` and `/uploads/` over HTTPS to `BACKEND_INTERNAL_URL` with correct `Host` header and SNI (`proxy_ssl_server_name on`), so Render's router routes to the backend service.
+  - Photo URLs are stored relative (`/uploads/<uuid>.png`), so images load through the frontend's Nginx proxy on any domain automatically.
+  - If you later change backend URL, just edit `BACKEND_INTERNAL_URL` on Render — Render restarts the frontend container and the new proxy config is generated in milliseconds **without rebuilding the image**.
+
+> **Honest limitation on Render's Free Web tier (uploaded photos):** Render **Free** web services have an **ephemeral filesystem** (no persistent disk). Uploaded photos saved to `/app/uploads` persist for the life of that container and survive normal restarts of the process, but **disappear when a new image is deployed or the container is recreated**. Database rows in managed PostgreSQL persist (for the 30-day free DB window). For long-lived production hosting of user photos, either attach a Render persistent disk (paid instance type), or store uploads in object storage (e.g. S3 / Cloudflare R2). For class demos on free tiers, re-running `npm run seed` after a fresh deploy restores sample photos (or set `RUN_SEED=true` + strong `SEED_OWNER_PASSWORD`).
+
+### 10.3 Docker verification evidence (what was actually built and run)
+
+The following were executed locally on **Docker Engine 29.8.0 (Windows / Docker Desktop Linux containers)** and are encoded in `.github/workflows/docker-publish.yml` so GitHub Actions repeats the Compose half on every PR and every push to `main`:
+
+| Verification | Result |
+|---|---|
+| `docker compose config -q` and `docker compose up -d --build` on an isolated project with **zero `.env`** | PostgreSQL 16, backend, and frontend Nginx images built; all 3 containers reported **healthy**; host DB port bound to `127.0.0.1` only. |
+| Env var injection & allowlist inside containers | `PORT=5000`, `DATABASE_URL` pointing to `kwetu-solution-db-dev:5432`, `UPLOADS_DIR=/app/uploads`; `PGADMIN_PASSWORD` and `PROD_DB_PASSWORD` **absent** from backend container. |
+| Container privilege check | `/proc/<pid>/status` of `node src/server.js` → `Uid: 1000 1000 1000 1000` (unprivileged `node` user runs both migrations and HTTP server). |
+| Mutual communication & DB connectivity | Direct backend `http://127.0.0.1:<backend>/api/health` (`{"status":"ok"}`) and `/api/health/db` (`{"database":"connected"}`), **and** through frontend Nginx `http://127.0.0.1:<frontend>/api/...` both returned 200; SPA `/` returned `200 text/html` and `/hero/goma-city.jpg` returned `200 image/jpeg`. |
+| End-to-end writes & photos through Nginx → backend → PostgreSQL | `npm run seed` loaded 7 apartments; fetched `/api/listings` and JPEG seed photo (`200 image/*`); registered new user (`201`), logged in (`200`), created listing with multipart PNG upload (`201`), fetched the uploaded `/uploads/<uuid>.png` URL (`200 image/png`). |
+| Standalone `docker run` (no Compose) | Both images ran standalone on a plain Docker bridge network with custom ports (`PORT=5111` backend, `PORT=8088` frontend), custom `UPLOADS_DIR` volume, and `NODE_ENV=production`: auto-migrated fresh DB, proxied `/api` and `/uploads` through Nginx, served bundle containing **zero** `localhost:5000`/`127.0.0.1:5000` strings, preserved `X-Frame-Options: DENY` + CSP (`style-src 'self' 'unsafe-inline'`, `connect-src 'self'`, `frame-ancestors 'none'`). |
+| Render-mode HTTPS upstream simulation (standalone frontend container) | With `-e PORT=10000 -e BACKEND_INTERNAL_URL=https://kwetu-backend-demo.onrender.com`, `nginx -t` passed and rendered `listen 10000;`, `proxy_set_header Host "kwetu-backend-demo.onrender.com";`, `proxy_ssl_server_name on;`, `proxy_ssl_name "kwetu-backend-demo.onrender.com";`, serving SPA on port `10000`. |
+| Production fail-fast guards (no localhost/weak-secret fallback) | Backend with `NODE_ENV=production` exits non-zero **before migrations** with clear `Configuration error:` messages when `DATABASE_URL` is missing, `CORS_ORIGIN` is missing or `*`, JWT secret is missing/weak/dev-default, or `DATABASE_URL` password starts with `change_me`. Frontend container exits non-zero on non-numeric `PORT` or non-http(s) `BACKEND_INTERNAL_URL`. |
+| Static & dependency checks | `grep -rn '\${' backend/src/repositories/` → 0 matches; `npm test` → **45/45 pass**; `npm audit` → **0 vulnerabilities** (backend & frontend); `npm run build` → clean. |
+
+To re-run the exact CI Compose verification locally (safe on an isolated project name and ports so it never touches an existing stack):
+```bash
+COMPOSE_PROJECT_NAME=kwetu-local-check COMPOSE_DISABLE_ENV_FILE=1 \
+BACKEND_PORT=25005 FRONTEND_PORT=26080 DEV_DB_PORT=25533 \
+docker compose up -d --build
+# ... check http://127.0.0.1:26080/api/health/db and http://127.0.0.1:26080/ ...
+COMPOSE_PROJECT_NAME=kwetu-local-check docker compose down   # add -v ONLY for this throwaway project
+```
+
+#### Alternative single-container / Compose production-like run (any VPS)
+`docker compose` still works end-to-end for a single host with `.env` setting `NODE_ENV=production`, `DOCKER_DATABASE_URL`, strong `AUTH_API_JWT_SECRET_KEY`, exact `CORS_ORIGIN` (e.g. `https://yourdomain.org` — production fails to boot if missing, `*`, or `change_me*` DB password), `RUN_SEED=false`, and a TLS reverse proxy (Caddy / host Nginx / Cloudflare) terminating HTTPS in front of `FRONTEND_PORT`. Never run `docker compose down -v` on data you want to keep.
 
 ---
 

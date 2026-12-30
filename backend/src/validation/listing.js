@@ -138,10 +138,15 @@ export function validateListingFields(body, { requireNeighborhoodAndType = true 
 export function validateListingFilters(query = {}) {
   const { propertyType, availability, neighborhood, offer } = query;
 
+  if (propertyType !== undefined && propertyType !== "" && String(propertyType).length > 100) {
+    throw fieldError("propertyType", "Property type filter must be at most 100 characters.");
+  }
+
   const result = {
-    propertyType: propertyType !== undefined && propertyType !== "" ? propertyType : undefined,
+    propertyType: propertyType !== undefined && propertyType !== "" ? String(propertyType) : undefined,
     availability: availability !== undefined && availability !== "" ? validateAvailability(availability) : undefined,
-    neighborhood: neighborhood !== undefined && neighborhood !== "" ? neighborhood : undefined,
+    neighborhood:
+      neighborhood !== undefined && neighborhood !== "" ? validateNeighborhood(String(neighborhood)) : undefined,
     offer: undefined,
   };
 
