@@ -1,0 +1,345 @@
+name: Docker Build, Verify & Publish to GHCR
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # 1. Prove both production Dockerfiles actually build, start, talk to each other,
+  #    and that the backend connects to PostgreSQL and serves real requests.
+  verify-compose:
+    name: Verify Docker stack (PostgreSQL + backend + frontend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate Compose configuration (zero .env fresh clone)
+        run: |
+          test ! -f .env
+          docker compose config -q
+
+      - name: Build and start full stack (DB + backend + frontend)
+        run: docker compose up -d --build
+
+      - name: Wait for healthy containers
+        run: |
+          timeout 180 bash -c '
+            until [ "$(docker inspect --format "{{.State.Health.Status}}" "$(docker compose ps -q backend)")" = "healthy" ] &&
+                  [ "$(docker inspect --format "{{.State.Health.Status}}" "$(docker compose ps -q frontend)")" = "healthy" ]; do
+              sleep 3
+            done
+          '
+          docker compose ps
+
+      - name: Verify env vars and non-root server inside containers
+        run: |
+          set -euo pipefail
+          [ "$(docker compose exec -T backend printenv PORT)" = "5000" ]
+          docker compose exec -T backend sh -c 'printenv DATABASE_URL | grep -q "@kwetu-solution-db-dev:5432/"'
+          [ "$(docker compose exec -T backend printenv UPLOADS_DIR)" = "/app/uploads" ]
+          docker compose exec -T backend sh -c '! printenv PGADMIN_PASSWORD >/dev/null'
+          docker compose exec -T backend sh -c '! printenv PROD_DB_PASSWORD >/dev/null'
+          echo "Checking backend server process runs as uid 1000 (node):"
+          docker compose exec -T -u 0 backend sh -c '
+            found=0
+            for p in /proc/[0-9]*; do
+              if [ "$(cat "$p/comm" 2>/dev/null)" = "node" ] && tr "\0" " " < "$p/cmdline" 2>/dev/null | grep -q "src/server.js"; then
+                uid_line="$(grep "^Uid:" "$p/status")"
+                echo "$uid_line"
+                echo "$uid_line" | grep -Eq "^Uid:[[:space:]]+1000[[:space:]]+1000" || { echo "Server not running as uid 1000!" >&2; exit 1; }
+                found=1
+              fi
+            done
+            [ "$found" = "1" ] || { echo "Server process not found" >&2; exit 1; }
+          '
+
+      - name: Verify API health + DB connection + Nginx proxy + static app
+        run: |
+          set -euo pipefail
+          for BASE in "http://127.0.0.1:5000" "http://127.0.0.1:6080"; do
+            echo "Checking $BASE ..."
+            curl -fsS "$BASE/api/health" | grep -q '"status":"ok"'
+            curl -fsS "$BASE/api/health/db" | grep -q '"database":"connected"'
+          done
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/)" = "200" ]
+          curl -fsSI http://127.0.0.1:6080/ | grep -i "content-type:.*text/html"
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/hero/goma-city.jpg)" = "200" ]
+          curl -fsSI http://127.0.0.1:6080/hero/goma-city.jpg | grep -i "content-type:.*image/jpeg"
+
+      - name: Seed sample apartments and verify end-to-end API writes + photos
+        run: |
+          set -euo pipefail
+          docker compose exec -T backend npm run seed
+          node <<'NODE'
+          const assert = require("node:assert/strict");
+          (async () => {
+            const base = "http://127.0.0.1:6080"; // Browser origin -> frontend Nginx -> backend container
+            const res = await fetch(`${base}/api/listings`);
+            assert.equal(res.status, 200);
+            const body = await res.json();
+            const listings = body.listings || body;
+            assert.ok(Array.isArray(listings) && listings.length >= 7, `expected >=7 listings, got ${listings.length}`);
+            const photoUrl = listings[0].photos[0].url;
+            const photoRes = await fetch(`${base}${photoUrl}`);
+            assert.equal(photoRes.status, 200);
+            assert.match(photoRes.headers.get("content-type") || "", /^image\//);
+
+            const email = `ci-${Date.now()}@example.com`;
+            const password = "CiTestPassword123";
+            const regRes = await fetch(`${base}/api/auth/register`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ displayName: "CI Owner", email, password }),
+            });
+            const regText = await regRes.text();
+            assert.equal(regRes.status, 201, `register failed: ${regText}`);
+            const token = JSON.parse(regText).token;
+
+            // Login with the same credentials
+            const loginRes = await fetch(`${base}/api/auth/login`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ email, password }),
+            });
+            assert.equal(loginRes.status, 200, `login failed: ${await loginRes.text()}`);
+
+            // Create listing with a real multipart PNG upload through Nginx -> backend -> Postgres
+            const png = Buffer.from(
+              "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000002000001e221bc330000000049454e44ae426082",
+              "hex",
+            );
+            const form = new FormData();
+            form.append("neighborhood", "CI Goma");
+            form.append("propertyType", "Studio");
+            form.append("dailyPriceUsd", "40");
+            form.append("acceptsLongStay", "true");
+            form.append("description", "Created by GitHub Actions Compose verification");
+            form.append("photos", new Blob([png], { type: "image/png" }), "ci-photo.png");
+
+            const createRes = await fetch(`${base}/api/listings`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${token}` },
+              body: form,
+            });
+            const createText = await createRes.text();
+            assert.equal(createRes.status, 201, `create listing failed: ${createText}`);
+            const listing = JSON.parse(createText).listing;
+            const newPhoto = await fetch(`${base}${listing.photos[0].url}`);
+            assert.equal(newPhoto.status, 200);
+            assert.match(newPhoto.headers.get("content-type") || "", /^image\//);
+            console.log(`Compose E2E OK: ${listings.length} listings served, registered, logged in, created listing #${listing.id} with uploaded photo.`);
+          })().catch((e) => { console.error(e); process.exit(1); });
+          NODE
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down isolated CI stack
+        if: always()
+        run: docker compose down -v
+
+  publish-backend:
+    name: Publish backend image to GHCR
+    needs: verify-compose
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        id: name
+        run: echo "image=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/kwetu-backend" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata and version tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,format=short,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: |
+            latest=auto
+
+      - name: Build and push backend image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### Backend image published to GHCR"
+            echo "- Image: \`${{ steps.name.outputs.image }}\`"
+            echo "- Digest: \`${{ steps.build.outputs.digest }}\`"
+            echo '- Pull: `docker pull ${{ steps.name.outputs.image }}:latest`'
+            echo ""
+            echo "Tags published:"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-frontend:
+    name: Publish frontend image to GHCR
+    needs: verify-compose
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        id: name
+        run: echo "image=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/kwetu-frontend" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata and version tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,format=short,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: |
+            latest=auto
+
+      - name: Build and push frontend image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          platforms: linux/amd64
+          push: true
+          # VITE_API_URL left empty so browser calls same-origin /api through Nginx.
+          # On Render set runtime env BACKEND_INTERNAL_URL=https://<backend>.onrender.com.
+          build-args: |
+            VITE_API_URL=
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### Frontend image published to GHCR"
+            echo "- Image: \`${{ steps.name.outputs.image }}\`"
+            echo "- Digest: \`${{ steps.build.outputs.digest }}\`"
+            echo '- Pull: `docker pull ${{ steps.name.outputs.image }}:latest`'
+            echo ""
+            echo "Tags published:"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  create-release:
+    name: Create GitHub Release for version tag
+    needs: [publish-backend, publish-frontend]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository (provides git context for gh)
+        uses: actions/checkout@v4
+
+      - name: Create GitHub Release with container coordinates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          BACKEND_IMAGE: ${{ needs.publish-backend.outputs.image }}
+          BACKEND_DIGEST: ${{ needs.publish-backend.outputs.digest }}
+          FRONTEND_IMAGE: ${{ needs.publish-frontend.outputs.image }}
+          FRONTEND_DIGEST: ${{ needs.publish-frontend.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping creation."
+            exit 0
+          fi
+          # Build release notes with printf (no heredoc indentation pitfalls)
+          {
+            printf '## Kwetu Solution %s\n\n' "$TAG"
+            printf '### Published Docker images (GHCR)\n\n'
+            printf '| Component | Image | Digest |\n'
+            printf '| --- | --- | --- |\n'
+            printf '| Backend | `%s:%s` | `%s` |\n' "$BACKEND_IMAGE" "$TAG" "$BACKEND_DIGEST"
+            printf '| Frontend | `%s:%s` | `%s` |\n\n' "$FRONTEND_IMAGE" "$TAG" "$FRONTEND_DIGEST"
+            printf 'Both images are also tagged `latest`, semantic major.minor (e.g. `1.0`), and an immutable commit tag (`sha-<short-sha>`).\n\n'
+            printf '### Pull commands\n\n```bash\n'
+            printf 'docker pull %s:%s\n' "$BACKEND_IMAGE" "$TAG"
+            printf 'docker pull %s:%s\n' "$FRONTEND_IMAGE" "$TAG"
+            printf '```\n'
+          } > release-notes.md
+          gh release create "$TAG" --verify-tag --title "Kwetu Solution $TAG" --notes-file release-notes.md

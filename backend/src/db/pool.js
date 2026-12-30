@@ -1,32 +1,65 @@
 import pg from "pg";
 import { config } from "../config/env.js";
 import { logger } from "../utils/logger.js";
+import { assertSafeParameterizedQuery } from "./queryGuard.js";
 
 const { Pool } = pg;
 
-export const pool = new Pool({
+const rawPool = new Pool({
   connectionString: config.databaseUrl,
+  ssl: config.db.ssl || undefined,
   max: config.db.max,
   idleTimeoutMillis: config.db.idleTimeoutMillis,
   connectionTimeoutMillis: config.db.connectionTimeoutMillis,
 });
 
-pool.on("error", (error) => {
+rawPool.on("error", (error) => {
   logger.error("Unexpected PostgreSQL pool error", { error });
 });
 
-export function query(text, params) {
-  return pool.query(text, params);
+// Every SQL query executed through this module passes through this guard before
+// node-postgres sends it over PostgreSQL's extended query protocol (Parse/Bind).
+export function guardedQuery(executor, text, params = []) {
+  assertSafeParameterizedQuery(text, params);
+  return executor.query(text, params);
 }
 
-export function getClient() {
+function wrapClient(client) {
+  return {
+    query(text, params = []) {
+      return guardedQuery(client, text, params);
+    },
+  };
+}
+
+// Export a guarded pool facade so callers cannot accidentally bypass the guard.
+export const pool = {
+  query(text, params = []) {
+    return guardedQuery(rawPool, text, params);
+  },
+  async connect() {
+    const rawClient = await rawPool.connect();
+    const wrapped = wrapClient(rawClient);
+    return {
+      query: wrapped.query,
+      release: () => rawClient.release(),
+    };
+  },
+};
+
+export function query(text, params = []) {
+  return guardedQuery(rawPool, text, params);
+}
+
+export async function getClient() {
   return pool.connect();
 }
 
 // Runs `fn(client)` inside BEGIN/COMMIT with guaranteed ROLLBACK on failure and
-// client release in all cases. Repositories accept this client as their executor.
+// client release in all cases. Repositories receive the guarded client as executor,
+// so transaction queries are checked by the exact same SQL guard as pool queries.
 export async function withTransaction(fn) {
-  const client = await getClient();
+  const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const result = await fn(client);
@@ -45,15 +78,12 @@ export async function withTransaction(fn) {
 }
 
 export async function checkDatabaseConnection() {
-  const client = await getClient();
-  try {
-    await client.query("SELECT 1");
-    return true;
-  } finally {
-    client.release();
-  }
+  const result = await query("SELECT 1 AS ok");
+  return result.rowCount === 1;
 }
 
 export async function closePool() {
-  await pool.end();
+  await rawPool.end();
 }
+
+export { assertSafeParameterizedQuery };

@@ -1,6 +1,8 @@
 .env
 .env.*
 !.env.example
+!backend/.env.example
+!frontend/.env.example
 node_modules/
 dist/
 backend/uploads/
