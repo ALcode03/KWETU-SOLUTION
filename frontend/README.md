@@ -304,7 +304,7 @@ npm run preview    # serves dist/ locally at http://localhost:4173 (with /api & 
    - Copies `nginx.conf` to **`/etc/nginx/kwetu.conf.template`** (intentionally **outside** `/etc/nginx/templates/` so the official `20-envsubst-on-templates.sh` cannot mangle it) and `docker-entrypoint.d/40-kwetu-proxy.sh` (executable) to **`/docker-entrypoint.d/40-kwetu-proxy.sh`**.
    - At container start, the official Nginx entrypoint runs `40-kwetu-proxy.sh`, which validates `PORT` and `BACKEND_INTERNAL_URL`, derives `BACKEND_PROXY_HOST` and `NGINX_RESOLVER`, and writes `/etc/nginx/conf.d/default.conf`.
    - Copies only `/app/dist` to `/usr/share/nginx/html` (build tools, `node_modules`, and source code are not shipped in the final runtime image).
-   - `ENV PORT=80` and `ENV BACKEND_INTERNAL_URL=http://backend:5000` defaults; Compose maps `${FRONTEND_PORT:-6080}:80` and healthchecks via `wget`. The CI workflow publishes this image to **`ghcr.io/alcode03/kwetu-frontend`** on merge to `main` (tags `main`, `latest`, `sha-<short>`, plus semver tags and GitHub Releases on `v*` tags).
+   - `ENV PORT=80` and `ENV BACKEND_INTERNAL_URL=http://backend:5000` defaults; Compose maps `${FRONTEND_PORT:-6080}:80` and healthchecks via `wget`. The CI workflow publishes this image to **`ghcr.io/alcode03/kwetu-frontend`** on merge to `main` (tags `latest`, `main`, `1.0.<run_number>`, `sha-<short>` plus an automatic GitHub Release `v1.0.<run_number>`; `v*` tag pushes publish `vX.Y.Z`/`X.Y.Z`/`X.Y` semver tags and a release for that tag).
 
 Key `nginx.conf` behaviors:
 
