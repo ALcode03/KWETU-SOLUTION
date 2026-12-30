@@ -345,8 +345,8 @@ Workflow name: **`Docker Build, Verify & Publish to GHCR`**.
 | Trigger | What runs |
 |---|---|
 | Pull request targeting `main` | **`verify-compose`** only — builds both production Docker images via `docker compose up -d --build`, boots PostgreSQL 16 + backend + Nginx frontend on a clean GitHub runner **with no `.env`**, verifies env vars/non-root user/DB connectivity/Nginx `/api` proxy/seed/register/login/multipart photo upload & photo retrieval, then tears down. **Nothing is pushed to GHCR from PRs.** |
-| Push or merge to `main` | `verify-compose` **must pass first**, then **`publish-backend`** and **`publish-frontend`** build (`linux/amd64`, matching Render) and push images to GHCR tagged `main`, `latest`, and immutable `sha-<short-sha>`. |
-| Push tag `v*` (e.g. `git tag v1.0.0 && git push origin v1.0.0`) | Runs verification + image publishing with **semantic version tags** (`1.0.0`, `1.0`, `latest`), and `create-release` creates a **GitHub Release** listing both image coordinates, digests, and pull commands. |
+| Push or merge to `main` | `verify-compose` **must pass first**, then **`publish-backend`** and **`publish-frontend`** build (`linux/amd64`, matching Render, clean single-platform manifests with `provenance: false`) and push images to GHCR tagged **`latest`**, `main`, **`1.0.<run_number>`**, and immutable **`sha-<short-sha>`**. Then `create-release` automatically creates a version tag + **GitHub Release** `v1.0.<run_number>` listing both image coordinates, digests, and pull commands. |
+| Push tag `v*` (e.g. `git tag v2.0.0 && git push origin v2.0.0`) | Runs verification + image publishing with **semantic version tags** (`v2.0.0`, `2.0.0`, `2.0`, `latest`, `sha-<short>`), and `create-release` creates a **GitHub Release** for `v2.0.0` listing both image coordinates, digests, and pull commands. |
 | Manual run (**Actions → workflow → Run workflow**) | Runs verification and publishes images (plus release if triggered on a tag). |
 
 Published package names (owner lowercased automatically for GHCR):

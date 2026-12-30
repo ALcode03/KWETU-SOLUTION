@@ -199,8 +199,8 @@ jobs:
             type=sha,format=short,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-          flavor: |
-            latest=auto
+            type=raw,value=1.0.${{ github.run_number }},enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push backend image
         id: build
@@ -208,6 +208,8 @@ jobs:
         with:
           context: ./backend
           platforms: linux/amd64
+          # Single clean linux/amd64 manifest (no OCI attestation index) — maximum PaaS pull compatibility.
+          provenance: false
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -269,8 +271,8 @@ jobs:
             type=sha,format=short,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-          flavor: |
-            latest=auto
+            type=raw,value=1.0.${{ github.run_number }},enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push frontend image
         id: build
@@ -278,6 +280,7 @@ jobs:
         with:
           context: ./frontend
           platforms: linux/amd64
+          provenance: false
           push: true
           # VITE_API_URL left empty so browser calls same-origin /api through Nginx.
           # On Render set runtime env BACKEND_INTERNAL_URL=https://<backend>.onrender.com.
@@ -303,9 +306,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   create-release:
-    name: Create GitHub Release for version tag
+    name: Create GitHub Release with version tag
     needs: [publish-backend, publish-frontend]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -317,11 +320,16 @@ jobs:
       - name: Create GitHub Release with container coordinates
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          # On a pushed v* tag use that tag; on a merge to main auto-version as v1.0.<run_number>.
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          # Image tag matching TAG (on v1.2.3 tag push type=ref,event=tag publishes :v1.2.3; on main we publish :1.0.<run_number>).
+          IMG_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('1.0.{0}', github.run_number) }}
           BACKEND_IMAGE: ${{ needs.publish-backend.outputs.image }}
           BACKEND_DIGEST: ${{ needs.publish-backend.outputs.digest }}
           FRONTEND_IMAGE: ${{ needs.publish-frontend.outputs.image }}
           FRONTEND_DIGEST: ${{ needs.publish-frontend.outputs.digest }}
+          TARGET_SHA: ${{ github.sha }}
+          IS_TAG_PUSH: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -331,15 +339,22 @@ jobs:
           # Build release notes with printf (no heredoc indentation pitfalls)
           {
             printf '## Kwetu Solution %s\n\n' "$TAG"
+            printf 'Commit: `%s`\n\n' "$TARGET_SHA"
             printf '### Published Docker images (GHCR)\n\n'
-            printf '| Component | Image | Digest |\n'
-            printf '| --- | --- | --- |\n'
-            printf '| Backend | `%s:%s` | `%s` |\n' "$BACKEND_IMAGE" "$TAG" "$BACKEND_DIGEST"
-            printf '| Frontend | `%s:%s` | `%s` |\n\n' "$FRONTEND_IMAGE" "$TAG" "$FRONTEND_DIGEST"
-            printf 'Both images are also tagged `latest`, semantic major.minor (e.g. `1.0`), and an immutable commit tag (`sha-<short-sha>`).\n\n'
+            printf '| Component | Versioned image | Immutable commit tag | Digest |\n'
+            printf '| --- | --- | --- | --- |\n'
+            printf '| Backend | `%s:%s` | `%s:%s` | `%s` |\n' "$BACKEND_IMAGE" "$IMG_TAG" "$BACKEND_IMAGE" "sha-$(printf '%s' "$TARGET_SHA" | cut -c1-7)" "$BACKEND_DIGEST"
+            printf '| Frontend | `%s:%s` | `%s:%s` | `%s` |\n\n' "$FRONTEND_IMAGE" "$IMG_TAG" "$FRONTEND_IMAGE" "sha-$(printf '%s' "$TARGET_SHA" | cut -c1-7)" "$FRONTEND_DIGEST"
+            printf 'Both images are also tagged `latest`.\n\n'
             printf '### Pull commands\n\n```bash\n'
-            printf 'docker pull %s:%s\n' "$BACKEND_IMAGE" "$TAG"
-            printf 'docker pull %s:%s\n' "$FRONTEND_IMAGE" "$TAG"
+            printf 'docker pull %s:%s\n' "$BACKEND_IMAGE" "$IMG_TAG"
+            printf 'docker pull %s:%s\n' "$FRONTEND_IMAGE" "$IMG_TAG"
             printf '```\n'
           } > release-notes.md
-          gh release create "$TAG" --verify-tag --title "Kwetu Solution $TAG" --notes-file release-notes.md
+
+          if [ "$IS_TAG_PUSH" = "true" ]; then
+            gh release create "$TAG" --verify-tag --title "Kwetu Solution $TAG" --notes-file release-notes.md
+          else
+            # Auto-versioned release on main merge: gh creates tag $TAG pointing at $TARGET_SHA.
+            gh release create "$TAG" --target "$TARGET_SHA" --title "Kwetu Solution $TAG" --notes-file release-notes.md
+          fi
